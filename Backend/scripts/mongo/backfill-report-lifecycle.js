@@ -42,7 +42,9 @@ const buildPassoutSnapshot = (student) => ({
   batchId: student.batchId || null,
   batchIds: Array.isArray(student.batchIds) ? student.batchIds : [],
   batchName: "",
-  yearAtPassout: Number(student.year || 4),
+  // Never invent a year: use the recorded academic year when present, otherwise
+  // leave it null so the report layer can flag it for review.
+  yearAtPassout: student.year == null ? null : Number(student.year),
 });
 
 const run = async () => {

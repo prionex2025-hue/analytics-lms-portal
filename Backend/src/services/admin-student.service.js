@@ -8,6 +8,7 @@ const { ApiError } = require("../utils/http");
 const { createAuditLog } = require("./audit.service");
 const { getPagination } = require("../utils/pagination");
 const { invalidatePrincipalAuthCache } = require("./auth-revocation.service");
+const { revokeStudentSessions } = require("./student-lifecycle.service");
 const { appendLifecycleFilters } = require("./report-scope.service");
 const { toPublicStudent } = require("../utils/serializers");
 const { createStudentPassword } = require("../utils/student-password");
@@ -218,7 +219,10 @@ const enqueueStudentImportJob = async (payload, db) => {
   }
 
   try {
-    await studentImportQueue.add("import", payload, { attempts: 3, backoff: { type: "exponential", delay: 3000 }, removeOnComplete: true, removeOnFail: false });
+    // No attempts/backoff here: processBulkImportJob catches its own errors and
+    // marks the reportJob FAILED, so the BullMQ job never throws. A retry policy
+    // would be dead configuration that never fires.
+    await studentImportQueue.add("import", payload, { removeOnComplete: true, removeOnFail: false });
   } catch (_error) {
     setTimeout(() => {
       processBulkImportJob(payload, db);
@@ -285,7 +289,8 @@ const listStudents = async (collegeId, opts = {}) => {
   }
 
   if (filters.length > 0) {
-    where.AND = filters;
+    const existingAnd = Array.isArray(where.AND) ? where.AND : (where.AND ? [where.AND] : []);
+    where.AND = [...existingAnd, ...filters];
   }
 
   const [total, data] = await Promise.all([
@@ -399,7 +404,10 @@ const resetStudentPassword = async (collegeId, adminId, studentId, { departmentI
 
   const updated = await db.student.update({ where: { id: studentId }, data: { passwordHash } });
 
-  await invalidatePrincipalAuthCache("student", studentId);
+  // A password reset must end every live session, not just drop the cache: bump
+  // the token version (kills issued access tokens) and revoke refresh tokens (so
+  // the client cannot mint a new access token carrying the bumped version).
+  await revokeStudentSessions(db, studentId, new Date(), "PASSWORD_RESET");
   await createAuditLog({ action: "ADMIN_STUDENT_PASSWORD_RESET", targetType: "STUDENT", targetId: studentId, collegeId, adminId });
 
   return {

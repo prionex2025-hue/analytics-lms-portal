@@ -16,9 +16,14 @@ const { computeAtRisk } = require("../../services/at-risk.service");
 const { toCsv, buildFileName } = require("../../services/csv-export.service");
 const { buildXlsxBuffer, buildXlsxFileName } = require("../../services/xlsx-export.service");
 const {
+  buildConsolidatedResultsXlsx,
+  buildConsolidatedFileName,
+} = require("../../services/consolidated-xlsx-export.service");
+const {
   resolveExportDatasetConfig,
   buildAtRiskStudentInput,
   buildTestResultRows,
+  buildConsolidatedStudentRows,
   parseExportTestIds,
 } = require("../../services/report-export-datasets.service");
 const { collectSubmissions } = require("../../services/submission-batch.service");
@@ -42,6 +47,8 @@ const {
   normalizeStudentScope,
   normalizePassoutYear,
   normalizeOptionalId,
+  resolveRequestReportScope,
+  applyWorkspaceScope,
 } = require("../../services/report-scope.service");
 
 const MAX_ANALYTICS_SUBMISSIONS = 20000;
@@ -262,7 +269,7 @@ const buildReportAnalyticsPayload = async (req, queryOverrides = {}) => {
   const studentId = reportReq.query.studentId;
   const year = normalizeStudentYear(reportReq.query.year);
   const reportScopeFilters = {
-    studentScope: normalizeStudentScope(reportReq.query.studentScope),
+    studentScope: resolveRequestReportScope(reportReq),
     passoutYear: normalizePassoutYear(reportReq.query.passoutYear),
     passoutCohortId: normalizeOptionalId(reportReq.query.passoutCohortId),
   };
@@ -305,17 +312,34 @@ const buildReportAnalyticsPayload = async (req, queryOverrides = {}) => {
     collegeId,
     ...studentLifecycleWhere,
     ...(scopedDepartmentId ? { departmentId: scopedDepartmentId } : {}),
-    ...(scopedBatchId
-      ? {
-          OR: [
-            { batchId: scopedBatchId },
-            { batchIds: { in: [scopedBatchId] } },
-          ],
-        }
-      : {}),
     ...(studentId ? { id: studentId } : {}),
     ...(year ? { year } : {}),
   };
+  if (scopedBatchId) {
+    const batchMembership = {
+      OR: [
+        { batchId: scopedBatchId },
+        { batchIds: { in: [scopedBatchId] } },
+      ],
+    };
+    studentWhere.AND = studentWhere.AND
+      ? (Array.isArray(studentWhere.AND) ? [...studentWhere.AND, batchMembership] : [studentWhere.AND, batchMembership])
+      : [batchMembership];
+  } else if (studentWhere.OR) {
+    delete studentWhere.OR;
+  }
+  if (scopedBatchId) {
+    const batchMembership = {
+      OR: [
+        { batchId: scopedBatchId },
+        { batchIds: { in: [scopedBatchId] } },
+      ],
+    };
+    studentWhere.AND = studentWhere.AND
+      ? (Array.isArray(studentWhere.AND) ? [...studentWhere.AND, batchMembership] : [studentWhere.AND, batchMembership])
+      : [batchMembership];
+    delete studentWhere.OR;
+  }
   const students = await db.student.findMany({
     where: studentWhere,
     include: {
@@ -758,7 +782,7 @@ const fetchAnalyticsPayload = (req, filters = {}) => {
 };
 
 const getReportSummaryDashboard = asyncHandler(async (req, res) => {
-  const filters = resolveDateFilters(req.query || {});
+  const filters = applyWorkspaceScope(resolveDateFilters(req.query || {}), req);
   const analytics = await fetchAnalyticsPayload(req, filters);
   const tableRows = Array.isArray(analytics?.tableRows) ? analytics.tableRows : [];
   const attempted = tableRows.filter((item) => Number(item.testsTaken || 0) > 0);
@@ -786,7 +810,7 @@ const getReportSummaryDashboard = asyncHandler(async (req, res) => {
 });
 
 const getReportChartsDashboard = asyncHandler(async (req, res) => {
-  const filters = resolveDateFilters(req.query || {});
+  const filters = applyWorkspaceScope(resolveDateFilters(req.query || {}), req);
   const analytics = await fetchAnalyticsPayload(req, filters);
   const topPerformers = (analytics?.tableRows || []).slice(0, 10).map((item) => ({
     studentId: item.studentId,
@@ -815,7 +839,7 @@ const getReportChartsDashboard = asyncHandler(async (req, res) => {
 const getReportTableDashboard = asyncHandler(async (req, res) => {
   const m = await models.init();
   const db = m.dbClient;
-  const filters = resolveDateFilters(req.query || {});
+  const filters = applyWorkspaceScope(resolveDateFilters(req.query || {}), req);
   const page = Math.max(Number(req.query.page || 1), 1);
   const limit = Math.min(Math.max(Number(req.query.limit || 10), 1), 100);
   const sortBy = String(req.query.sortBy || "date");
@@ -853,15 +877,20 @@ const getReportTableDashboard = asyncHandler(async (req, res) => {
     ...(filters.studentId ? { id: filters.studentId } : {}),
     ...(scopedDepartmentId ? { departmentId: scopedDepartmentId } : {}),
     ...(filters.year ? { year: filters.year } : {}),
-    ...(scopedBatchId
-      ? {
-          OR: [
-            { batchId: scopedBatchId },
-            { batchIds: { in: [scopedBatchId] } },
-          ],
-        }
-      : {}),
   };
+  if (scopedBatchId) {
+    const batchMembership = {
+      OR: [
+        { batchId: scopedBatchId },
+        { batchIds: { in: [scopedBatchId] } },
+      ],
+    };
+    tableStudentWhere.AND = tableStudentWhere.AND
+      ? (Array.isArray(tableStudentWhere.AND) ? [...tableStudentWhere.AND, batchMembership] : [tableStudentWhere.AND, batchMembership])
+      : [batchMembership];
+  } else if (tableStudentWhere.OR) {
+    delete tableStudentWhere.OR;
+  }
   const tableStudents = await db.student.findMany({ where: tableStudentWhere, select: { id: true } });
   const tableStudentIds = tableStudents.map((student) => String(student.id));
   const submissionStudentFilter = filters.studentId
@@ -1047,7 +1076,7 @@ const deriveTestListStatus = (test = {}) => {
 const buildReportTestsPayload = async (req) => {
   const m = await models.init();
   const db = m.dbClient;
-  const filters = resolveDateFilters(req.query || {});
+  const filters = applyWorkspaceScope(resolveDateFilters(req.query || {}), req);
   const page = Math.max(Number(req.query.page || 1), 1);
   const limit = Math.min(Math.max(Number(req.query.limit || 10), 1), 100);
   const sortBy = String(req.query.sortBy || "startsAt");
@@ -1089,12 +1118,23 @@ const buildReportTestsPayload = async (req) => {
     ...studentLifecycleWhere,
     ...(scope.departmentId ? { departmentId: scope.departmentId } : {}),
     ...(filters.year ? { year: filters.year } : {}),
-    ...(scope.batchId
-      ? { OR: [{ batchId: scope.batchId }, { batchIds: { in: [scope.batchId] } }] }
-      : {}),
   };
+  if (scope.batchId) {
+    const batchMembership = {
+      OR: [
+        { batchId: scope.batchId },
+        { batchIds: { in: [scope.batchId] } },
+      ],
+    };
+    scopedStudentWhere.AND = scopedStudentWhere.AND
+      ? (Array.isArray(scopedStudentWhere.AND) ? [...scopedStudentWhere.AND, batchMembership] : [scopedStudentWhere.AND, batchMembership])
+      : [batchMembership];
+  } else if (scopedStudentWhere.OR) {
+    delete scopedStudentWhere.OR;
+  }
   const scopedStudents = await db.student.findMany({ where: scopedStudentWhere, select: { id: true } });
-  const inScopeStudentCount = scopedStudents.length;
+  const scopedStudentIds = scopedStudents.map((student) => String(student.id));
+  const inScopeStudentCount = scopedStudentIds.length;
 
   const { rows: submissions, truncated } = await collectSubmissions({
     db,
@@ -1102,6 +1142,11 @@ const buildReportTestsPayload = async (req) => {
       collegeId: req.collegeId,
       status: { in: REPORTABLE_SUBMISSION_STATUSES },
       testId: { in: scope.testIds },
+      // The test-level numerator must use the same student scope as the
+      // denominator: only submissions from in-scope (ACTIVE in Current Reports,
+      // PASSOUT in the Library) students are counted. Without this a passout
+      // submission would inflate a current test's averages.
+      userId: { in: scopedStudentIds },
       ...(filters.dateFrom || filters.dateTo
         ? {
             submittedAt: {
@@ -1225,17 +1270,44 @@ const loadTestAttemptData = async ({ db, req, testId }) => {
   const test = scope.tests.find((item) => String(item.id) === String(testId));
   if (!test) return { ok: false };
 
-  const { rows: submissions, truncated } = await collectSubmissions({
-    db,
+  // Item analysis / integrity must respect the same workspace scope as the rest
+  // of the report: only submissions from in-scope students (ACTIVE for Current
+  // Reports, PASSOUT for the Library) are loaded.
+  const filters = applyWorkspaceScope(resolveDateFilters(req.query || {}), req);
+  const scopedStudents = await db.student.findMany({
     where: {
       collegeId: req.collegeId,
-      testId,
-      status: { in: REPORTABLE_SUBMISSION_STATUSES },
+      ...buildStudentLifecycleWhere(filters),
+      ...(filters.year ? { year: filters.year } : {}),
     },
-    include: {
-      user: { select: { id: true, fullName: true, studentId: true, enrollNumber: true, enrollmentNumber: true } },
-    },
+    select: { id: true },
   });
+  const scopedStudentIds = scopedStudents.map((student) => String(student.id));
+
+  const { rows: submissions, truncated } = scopedStudentIds.length
+    ? await collectSubmissions({
+        db,
+        where: {
+          collegeId: req.collegeId,
+          testId,
+          status: { in: REPORTABLE_SUBMISSION_STATUSES },
+          userId: { in: scopedStudentIds },
+          // Item analysis and integrity must respect the same date window as the
+          // rest of the report; omitting this made their exports ignore dateFrom/dateTo.
+          ...(filters.dateFrom || filters.dateTo
+            ? {
+                submittedAt: {
+                  ...(filters.dateFrom ? { gte: new Date(filters.dateFrom) } : {}),
+                  ...(filters.dateTo ? { lte: new Date(filters.dateTo) } : {}),
+                },
+              }
+            : {}),
+        },
+        include: {
+          user: { select: { id: true, fullName: true, studentId: true, enrollNumber: true, enrollmentNumber: true } },
+        },
+      })
+    : { rows: [], truncated: false };
 
   const totalMarks = getTestTotalMarks(test);
   const attempts = submissions.map((submission) => ({
@@ -1358,7 +1430,7 @@ const loadScopedAttempts = async ({ db, req, filters, onlyTestIds = null }) => {
     db,
     req,
     filters: { departmentId: filters.departmentId, batchId: filters.batchId },
-    testSelect: { id: true, title: true, totalMarks: true, endsAt: true, questions: { select: { marks: true } } },
+    testSelect: { id: true, title: true, subject: true, totalMarks: true, startsAt: true, endsAt: true, questions: { select: { marks: true } } },
   });
 
   if (!scope.ok || scope.testIds.length === 0) return { ok: false };
@@ -1374,8 +1446,20 @@ const loadScopedAttempts = async ({ db, req, filters, onlyTestIds = null }) => {
     ...buildStudentLifecycleWhere(filters),
     ...(scope.departmentId ? { departmentId: scope.departmentId } : {}),
     ...(filters.year ? { year: filters.year } : {}),
-    ...(scope.batchId ? { OR: [{ batchId: scope.batchId }, { batchIds: { in: [scope.batchId] } }] } : {}),
   };
+  if (scope.batchId) {
+    const batchMembership = {
+      OR: [
+        { batchId: scope.batchId },
+        { batchIds: { in: [scope.batchId] } },
+      ],
+    };
+    studentWhere.AND = studentWhere.AND
+      ? (Array.isArray(studentWhere.AND) ? [...studentWhere.AND, batchMembership] : [studentWhere.AND, batchMembership])
+      : [batchMembership];
+  } else if (studentWhere.OR) {
+    delete studentWhere.OR;
+  }
 
   const students = await db.student.findMany({
     where: studentWhere,
@@ -1415,6 +1499,8 @@ const loadScopedAttempts = async ({ db, req, filters, onlyTestIds = null }) => {
           testId: true,
           score: true,
           accuracy: true,
+          status: true,
+          timeSpentSeconds: true,
           submittedAt: true,
           createdAt: true,
           _count: { select: { violations: true } },
@@ -1441,7 +1527,7 @@ const loadScopedAttempts = async ({ db, req, filters, onlyTestIds = null }) => {
 const getReportTrends = asyncHandler(async (req, res) => {
   const m = await models.init();
   const db = m.dbClient;
-  const filters = resolveDateFilters(req.query || {});
+  const filters = applyWorkspaceScope(resolveDateFilters(req.query || {}), req);
   const groupBy = String(req.query.groupBy || "department").toLowerCase() === "batch" ? "batch" : "department";
   const indexToBase = String(req.query.indexed || "") === "true";
 
@@ -1472,7 +1558,7 @@ const getReportTrends = asyncHandler(async (req, res) => {
 const getReportAtRisk = asyncHandler(async (req, res) => {
   const m = await models.init();
   const db = m.dbClient;
-  const filters = resolveDateFilters(req.query || {});
+  const filters = applyWorkspaceScope(resolveDateFilters(req.query || {}), req);
 
   const data = await loadScopedAttempts({ db, req, filters });
   if (!data.ok) {
@@ -1512,14 +1598,13 @@ const getReportAtRisk = asyncHandler(async (req, res) => {
  * requester cannot see in the UI. Shared by the CSV and XLSX handlers so the
  * two formats can never diverge.
  */
-const buildExportDataset = async (req) => {
+const buildExportDataset = async (req, format = "csv") => {
   const m = await models.init();
   const db = m.dbClient;
   const { dataset, config } = resolveExportDatasetConfig(req.query.dataset);
 
-  const filters = resolveDateFilters(req.query || {});
+  const filters = applyWorkspaceScope(resolveDateFilters(req.query || {}), req);
   let rows = [];
-
   if (dataset === "at-risk") {
     const data = await loadScopedAttempts({ db, req, filters });
     if (data.ok) {
@@ -1556,6 +1641,37 @@ const buildExportDataset = async (req) => {
   } else if (dataset === "results") {
     const testIds = parseExportTestIds(req.query.testIds);
     const data = await loadScopedAttempts({ db, req, filters, onlyTestIds: testIds });
+    if (data.ok && data.scope?.testIds?.length > 1 && format !== "xlsx") {
+      // A multi-test selection is a consolidated report: Excel only. A CSV of
+      // one row per student per test stops being readable at this width.
+      throw new ApiError(
+        422,
+        "Multiple tests can only be exported as a consolidated Excel (.xlsx) report.",
+        { selectedTestCount: data.scope.testIds.length, allowedFormat: "xlsx" },
+        "MULTI_TEST_CSV_UNSUPPORTED"
+      );
+    }
+    if (data.ok && format === "xlsx") {
+      // The Excel export always follows the consolidated reference layout:
+      // identity columns once, one four-column group per selected test.
+      const college = req.collegeId
+        ? await db.college.findUnique({ where: { id: req.collegeId }, select: { name: true, code: true } })
+        : null;
+      const scopeLabel = [college?.name, college?.code].filter(Boolean).join(" - ");
+      return {
+        config,
+        rows: [],
+        consolidated: {
+          titleReportLine: scopeLabel ? `${scopeLabel} - Consolidated Test Report` : "Consolidated Test Report",
+          students: buildConsolidatedStudentRows(data),
+          tests: [...(data.scope.tests || [])].sort((a, b) => {
+            const at = new Date(a.startsAt || a.endsAt || 0).getTime() || 0;
+            const bt = new Date(b.startsAt || b.endsAt || 0).getTime() || 0;
+            return at - bt || String(a.title || "").localeCompare(String(b.title || ""));
+          }),
+        },
+      };
+    }
     rows = data.ok ? buildTestResultRows(data) : [];
   } else if (dataset === "tests") {
     // Same builder the Tests tab uses, so the export can never diverge from it.
@@ -1567,7 +1683,7 @@ const buildExportDataset = async (req) => {
 };
 
 const exportReportCsv = asyncHandler(async (req, res) => {
-  const { config, rows } = await buildExportDataset(req);
+  const { config, rows } = await buildExportDataset(req, "csv");
   const csv = toCsv(config.columns, rows);
   res.setHeader("Content-Type", "text/csv; charset=utf-8");
   res.setHeader("Content-Disposition", `attachment; filename="${buildFileName(config.prefix)}"`);
@@ -1575,7 +1691,18 @@ const exportReportCsv = asyncHandler(async (req, res) => {
 });
 
 const exportReportXlsx = asyncHandler(async (req, res) => {
-  const { config, rows } = await buildExportDataset(req);
+  const { config, rows, consolidated } = await buildExportDataset(req, "xlsx");
+  if (consolidated) {
+    const buffer = await buildConsolidatedResultsXlsx({
+      titleReportLine: consolidated.titleReportLine || "Consolidated Test Report",
+      tests: consolidated.tests,
+      students: consolidated.students,
+    });
+    res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    res.setHeader("Content-Disposition", `attachment; filename="${buildConsolidatedFileName("consolidated-test-results")}"`);
+    res.status(200).send(Buffer.from(buffer));
+    return;
+  }
   const buffer = await buildXlsxBuffer({ sheetName: config.prefix, columns: config.columns, rows });
   res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
   res.setHeader("Content-Disposition", `attachment; filename="${buildXlsxFileName(config.prefix)}"`);
@@ -1586,7 +1713,7 @@ const getReportStudentDetailDashboard = asyncHandler(async (req, res) => {
   const m = await models.init();
   const db = m.dbClient;
   const studentId = req.params.studentId;
-  const filters = resolveDateFilters({ ...req.query, studentId });
+  const filters = applyWorkspaceScope(resolveDateFilters({ ...req.query, studentId }), req);
   const scope = await buildAdminReportScope({
     db,
     req,
@@ -1620,16 +1747,23 @@ const getReportStudentDetailDashboard = asyncHandler(async (req, res) => {
       ...studentLifecycleWhere,
       ...(scope.departmentId ? { departmentId: scope.departmentId } : {}),
       ...(filters.year ? { year: filters.year } : {}),
-      ...(scope.batchId
-        ? {
-            OR: [
-              { batchId: scope.batchId },
-              { batchIds: { in: [scope.batchId] } },
-            ],
-          }
-        : {}),
     },
-    include: {
+  });
+  if (scope.batchId) {
+    const batchMembership = {
+      OR: [
+        { batchId: scope.batchId },
+        { batchIds: { in: [scope.batchId] } },
+      ],
+    };
+    student.where = {
+      ...student.where,
+      AND: student.where.AND
+        ? (Array.isArray(student.where.AND) ? [...student.where.AND, batchMembership] : [student.where.AND, batchMembership])
+        : [batchMembership],
+    };
+    delete student.where.OR;
+  }
       department: { select: { name: true } },
       batch: { select: { name: true } },
       submissions: {
@@ -1839,12 +1973,20 @@ const normalizeFilters = (filters = {}) => {
 
 const resolveReportDownloadBasePath = (req, jobFilters = {}) => {
   const fromJob = typeof jobFilters.reportBasePath === "string" ? jobFilters.reportBasePath : "";
-  if (fromJob.startsWith("/api/college-admin/reports") || fromJob.startsWith("/api/admin/reports")) {
+  const knownPrefixes = [
+    "/api/college-admin/reports",
+    "/api/college-admin/passout-reports",
+    "/api/admin/reports",
+    "/api/admin/passout-reports",
+  ];
+  if (knownPrefixes.some((prefix) => fromJob.startsWith(prefix))) {
     return fromJob;
   }
 
-  if (String(req.baseUrl || "").startsWith("/api/college-admin/reports")) {
-    return "/api/college-admin/reports";
+  const baseUrl = String(req.baseUrl || "");
+  const matched = knownPrefixes.find((prefix) => baseUrl.startsWith(prefix));
+  if (matched) {
+    return matched;
   }
 
   return "/api/admin/reports";
@@ -1891,6 +2033,13 @@ const generateReport = asyncHandler(async (req, res) => {
   const m = await models.init();
   const db = m.dbClient;
   const filters = normalizeFilters(req.body.filters || {});
+  // Trusted workspace wins over any client-supplied scope. This guarantees a
+  // queued job created from Current Reports can never render passout data (and
+  // vice versa), and the workspace is persisted with the job so the worker
+  // cannot reconstruct a mixed-status filter from stale query params.
+  if (req.reportWorkspace) {
+    filters.studentScope = req.reportWorkspace;
+  }
   const reportBasePath = resolveReportDownloadBasePath(req, filters);
   const adminDepartmentId = getScopedDepartmentId(req, { requiredForDepartmentAdmin: false });
 
@@ -1961,6 +2110,18 @@ const generateReport = asyncHandler(async (req, res) => {
     return res.status(validation.status).json({ message: validation.message });
   }
 
+  // Export rules: the queued report job only ever renders a PDF. A selection of
+  // several tests is a consolidated Excel report, produced synchronously by
+  // GET /reports/export.xlsx — so a multi-test PDF request is rejected here
+  // rather than generating a wide, unreadable PDF.
+  if (collectSelectedTestIds(filters).length > 1) {
+    return res.status(422).json({
+      message:
+        "A PDF report can only be generated for a single test. Select one test for PDF, or export several tests as a consolidated Excel (.xlsx) report.",
+      code: "MULTI_TEST_PDF_UNSUPPORTED",
+    });
+  }
+
   const job = await db.reportJob.create({
     data: {
       type: req.body.type,
@@ -1970,6 +2131,7 @@ const generateReport = asyncHandler(async (req, res) => {
       },
       collegeId: req.collegeId,
       adminId: req.admin.id,
+      reportWorkspace: req.reportWorkspace || "current",
     },
   });
 
@@ -2084,16 +2246,30 @@ const getPassoutCohorts = asyncHandler(async (req, res) => {
   const m = await models.init();
   const db = m.dbClient;
 
-  const cohorts = await db.studentPassoutCohort.findMany({
-    where: {
-      collegeId: req.collegeId,
-      status: "COMPLETED",
-    },
-    orderBy: [{ passoutYear: "desc" }, { createdAt: "desc" }],
-    take: 100,
-  });
+  const [cohorts, passoutYearRows] = await Promise.all([
+    db.studentPassoutCohort.findMany({
+      where: {
+        collegeId: req.collegeId,
+        status: "COMPLETED",
+      },
+      orderBy: [{ passoutYear: "desc" }, { createdAt: "desc" }],
+      take: 100,
+    }),
+    // Years must not depend only on the cohort collection: scoped promotion jobs
+    // create PASSOUT students with no cohort, so their years would otherwise be
+    // unavailable as a filter option.
+    db.student.findMany({
+      where: { collegeId: req.collegeId, studentStatus: "PASSOUT", passoutYear: { not: null } },
+      select: { passoutYear: true },
+    }),
+  ]);
 
-  res.status(200).json({ data: cohorts });
+  const passoutYears = [...new Set([
+    ...cohorts.map((cohort) => cohort.passoutYear),
+    ...passoutYearRows.map((student) => student.passoutYear),
+  ].filter(Boolean))].map(Number).filter(Number.isFinite).sort((a, b) => b - a);
+
+  res.status(200).json({ data: cohorts, passoutYears });
 });
 
 const regenerateReportLink = asyncHandler(async (req, res) => {

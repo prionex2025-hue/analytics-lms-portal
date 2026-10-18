@@ -6,6 +6,8 @@ const {
   previewPassout,
   createPassoutJob,
   retryPassoutJob,
+  approvePassoutJob,
+  rejectPassoutJob,
   JOB_STATUS,
 } = require("../../services/passout.service");
 
@@ -102,6 +104,36 @@ const retry = asyncHandler(async (req, res) => {
   res.status(202).json({ job: result.job, reused: result.reused });
 });
 
+const approve = asyncHandler(async (req, res) => {
+  const db = (await models.init()).dbClient;
+  const existing = await db.passoutJob.findFirst({ where: { id: req.params.jobId, collegeId: req.collegeId } });
+  if (!existing) throw new ApiError(404, "Passout job not found");
+  assertDepartmentScope(req, existing.departmentId);
+  const job = await approvePassoutJob({
+    db,
+    jobId: req.params.jobId,
+    collegeId: req.collegeId,
+    actorId: req.admin.id,
+    reason: req.body.reason,
+  });
+  res.status(202).json({ job, message: "Passout operation approved and queued." });
+});
+
+const reject = asyncHandler(async (req, res) => {
+  const db = (await models.init()).dbClient;
+  const existing = await db.passoutJob.findFirst({ where: { id: req.params.jobId, collegeId: req.collegeId } });
+  if (!existing) throw new ApiError(404, "Passout job not found");
+  assertDepartmentScope(req, existing.departmentId);
+  const job = await rejectPassoutJob({
+    db,
+    jobId: req.params.jobId,
+    collegeId: req.collegeId,
+    actorId: req.admin.id,
+    reason: req.body.reason,
+  });
+  res.status(200).json({ job, message: "Passout operation rejected." });
+});
+
 const getArchivedStudents = asyncHandler(async (req, res) => {
   const db = (await models.init()).dbClient;
   const departmentId = assertDepartmentScope(req, req.query.departmentId);
@@ -121,4 +153,4 @@ const getArchivedBatches = asyncHandler(async (req, res) => {
   res.status(200).json({ data });
 });
 
-module.exports = { getEligible, getPreview, promote, getJob, getHistory, retry, getArchivedStudents, getArchivedBatches, JOB_STATUS };
+module.exports = { getEligible, getPreview, promote, getJob, getHistory, retry, approve, reject, getArchivedStudents, getArchivedBatches, JOB_STATUS };

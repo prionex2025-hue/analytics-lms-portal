@@ -23,6 +23,22 @@ vi.mock("@/services/api", () => ({
     getReportItemAnalysis: vi.fn(),
     getReportIntegrity: vi.fn(),
     reviewReportAnomaly: vi.fn(),
+    // Passout Reports Library uses a distinct server-bound workspace mount.
+    passoutReports: {
+      generateReport: vi.fn(),
+      getReportAnalytics: vi.fn(),
+      getReportTests: vi.fn(),
+      getReportTable: vi.fn(),
+      getReportAtRisk: vi.fn(),
+      getReportItemAnalysis: vi.fn(),
+      getReportIntegrity: vi.fn(),
+      getReportJobStatus: vi.fn(),
+      exportReportCsv: vi.fn(),
+      exportReportXlsx: vi.fn(),
+      downloadReport: vi.fn(),
+      regenerateReportLink: vi.fn(),
+      reviewReportAnomaly: vi.fn(),
+    },
   },
 }));
 
@@ -81,12 +97,12 @@ const analyticsPayload = {
   studentPagination: { page: 1, limit: 10, total: 1, totalPages: 1 },
 };
 
-const renderPage = (entry = "/super-admin/reports?college=c1") => {
+const renderPage = (entry = "/super-admin/reports?college=c1", props = {}) => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[entry]}>
-        <ReportsPage />
+        <ReportsPage {...props} />
       </MemoryRouter>
     </QueryClientProvider>
   );
@@ -135,6 +151,13 @@ describe("Super Admin ReportsPage", () => {
       ],
       summary: { atRisk: 1, assessed: 24, critical: 0, high: 0, moderate: 1 },
     });
+    superAdminApi.passoutReports.getReportAnalytics.mockResolvedValue(analyticsPayload);
+    superAdminApi.passoutReports.getReportTests.mockResolvedValue({ data: [], pagination: { page: 1, totalPages: 1, total: 0 } });
+    superAdminApi.passoutReports.getReportTable.mockResolvedValue({ data: [], pagination: { page: 1, totalPages: 1, total: 0 } });
+    superAdminApi.passoutReports.getReportAtRisk.mockResolvedValue({
+      students: [],
+      summary: { atRisk: 0, assessed: 0, critical: 0, high: 0, moderate: 0 },
+    });
   });
 
   it("shows the six headline KPIs and reads missing rates as N/A", async () => {
@@ -159,6 +182,19 @@ describe("Super Admin ReportsPage", () => {
     await waitFor(() => expect(superAdminApi.getReportAnalytics).toHaveBeenCalled());
     expect(superAdminApi.getReportAnalytics).toHaveBeenCalledWith(expect.stringContaining("academicStatus=current"));
     expect(superAdminApi.getReportAnalytics).not.toHaveBeenCalledWith(expect.stringContaining("trend"));
+  });
+
+  it("locks the passout library to the passout workspace even when the URL requests another status", async () => {
+    renderPage("/super-admin/passout-reports?college=c1&academicStatus=current", { isLibrary: true });
+
+    await waitFor(() => expect(superAdminApi.passoutReports.getReportAnalytics).toHaveBeenCalled());
+    const queryString = superAdminApi.passoutReports.getReportAnalytics.mock.calls.at(-1)[0];
+    expect(queryString).toContain("academicStatus=passout");
+    expect(queryString).toContain("studentScope=passout");
+    // The library never calls the Current Reports analytics endpoint.
+    expect(superAdminApi.getReportAnalytics).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Academic Status")).toHaveValue("passout");
+    expect(screen.getByLabelText("Academic Status")).toBeDisabled();
   });
 
   it("drills from the overview department table into the Departments mode", async () => {

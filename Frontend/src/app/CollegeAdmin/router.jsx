@@ -47,6 +47,7 @@ const CollegeAdminStudentsPage = lazyWithAdminReducers(() => import("@/pages/Col
 const PassoutManagementPage = lazyWithAdminReducers(() => import("@/pages/Admin/PassoutManagementPage"));
 const CollegeAdminEventsPage = lazyWithAdminReducers(() => import("@/pages/CollegeAdmin/EventsPage"));
 const CollegeAdminReportsPage = lazyWithAdminReducers(() => import("@/pages/CollegeAdmin/ReportsPage"));
+const CollegeAdminPassoutReportsLibraryPage = lazyWithAdminReducers(() => import("@/pages/Admin/PassoutReportsLibraryPage"));
 const CollegeAdminSettingsPage = lazyWithAdminReducers(() => import("@/pages/CollegeAdmin/SettingsPage"));
 const DepartmentsManagementPage = lazyWithAdminReducers(() => import("@/pages/CollegeAdmin/DepartmentsManagementPage"));
 const AdminManagementPage = lazyWithAdminReducers(() => import("@/pages/CollegeAdmin/AdminManagementPage"));
@@ -203,7 +204,10 @@ const router = createBrowserRouter([
               },
               {
                 element: <PermissionRoute permission={ADMIN_PERMISSIONS.VIEW_REPORTS} action="view reports" />,
-                children: [{ path: "/college-admin/reports", element: <PageRoute Page={CollegeAdminReportsPage} /> }],
+                children: [
+                  { path: "/college-admin/reports", element: <PageRoute Page={CollegeAdminReportsPage} /> },
+                  { path: "/college-admin/passout-reports", element: <PageRoute Page={CollegeAdminPassoutReportsLibraryPage} /> },
+                ],
               },
               {
                 element: <PermissionRoute permission={ADMIN_PERMISSIONS.VIEW_ANALYTICS} action="view analytics" />,

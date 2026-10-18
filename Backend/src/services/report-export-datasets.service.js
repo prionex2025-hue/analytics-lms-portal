@@ -161,9 +161,61 @@ const buildTestResultRows = ({ scope, students = [], attempts = [] }) => {
     .sort((a, b) => testOrder.indexOf(a.testId) - testOrder.indexOf(b.testId) || b.scorePercent - a.scorePercent);
 };
 
+/**
+ * One row per eligible student across the selected tests, shaped for the
+ * consolidated Excel layout: identity once, then one cell group per test
+ * (ordered by test date, then title). Eligible students with no attempt are
+ * retained and marked absent so they still appear in the sheet.
+ */
+const buildConsolidatedStudentRows = ({ scope, students = [], attempts = [] }) => {
+  const ordered = [...(scope?.tests || [])].sort((a, b) => {
+    const at = new Date(a.startsAt || a.endsAt || 0).getTime() || 0;
+    const bt = new Date(b.startsAt || b.endsAt || 0).getTime() || 0;
+    return at - bt || String(a.title || "").localeCompare(String(b.title || ""));
+  });
+
+  const testById = new Map(ordered.map((test) => [String(test.id), test]));
+  const best = new Map();
+  for (const attempt of attempts) {
+    const key = `${String(attempt.userId)}:${String(attempt.testId)}`;
+    const current = best.get(key);
+    if (!current || Number(attempt.scorePercent || 0) > Number(current.scorePercent || 0)) {
+      best.set(key, attempt);
+    }
+  }
+
+  return (Array.isArray(students) ? students : []).map((student) => {
+    const cells = ordered.map((test) => {
+      const attempt = best.get(`${String(student.id)}:${String(test.id)}`);
+      return {
+        testId: String(test.id),
+        title: test.title || "Untitled test",
+        status: attempt ? "scored" : "absent",
+        score: attempt ? Number(attempt.score || 0) : null,
+        maxMarks: Number(attempt?.totalMarks || test.totalMarks || 0),
+        scorePercent: attempt ? Math.round(Number(attempt.scorePercent || 0) * 10) / 10 : null,
+        timeTakenSeconds: attempt ? Number(attempt.timeTakenSeconds || attempt.timeSpentSeconds || 0) : null,
+        submitStatus: attempt ? String(attempt.status || "SUBMITTED").toUpperCase() : null,
+        violations: attempt ? Number(attempt.violations || 0) : 0,
+        submittedAt: attempt ? attempt.date || attempt.submittedAt || null : null,
+      };
+    });
+
+    return {
+      studentId: String(student.id),
+      name: student.fullName || "Student",
+      rollNo: getStudentNumber(student),
+      department: student.department?.name || "-",
+      batch: student.batch?.name || "-",
+      cells,
+    };
+  });
+};
+
 module.exports = {
   parseExportTestIds,
   buildTestResultRows,
+  buildConsolidatedStudentRows,
   REPORT_EXPORT_DATASETS,
   resolveExportDatasetConfig,
   buildAtRiskStudentInput,

@@ -26,6 +26,7 @@ const loadDashboardWith = ({ scopedDepartmentId, scopedTestIds }) => {
   }));
   jest.doMock("../../services/report-scope.service", () => ({
     REPORTABLE_SUBMISSION_STATUSES: ["SUBMITTED"],
+    buildStudentLifecycleWhere: jest.fn(() => ({ studentStatus: "ACTIVE" })),
   }));
 
   const { getAdminDashboard } = require("../../controllers/Admin/dashboard.controller");
@@ -68,11 +69,11 @@ describe("admin dashboard department scoping", () => {
     }));
 
     expect(db.student.count).toHaveBeenCalledWith({
-      where: { collegeId: "college-1", isActive: true, departmentId: "dept-1" },
+      where: { collegeId: "college-1", studentStatus: "ACTIVE", departmentId: "dept-1", isActive: true },
     });
 
     expect(db.submission.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.objectContaining({ user: { departmentId: "dept-1" } }),
+      where: expect.objectContaining({ user: { studentStatus: "ACTIVE", departmentId: "dept-1" } }),
     }));
 
     expect(db.test.count).toHaveBeenCalledWith({
@@ -95,7 +96,7 @@ describe("admin dashboard department scoping", () => {
     expect(res.json).toHaveBeenCalled();
 
     expect(db.student.count).toHaveBeenCalledWith({
-      where: { collegeId: "college-1", isActive: true },
+      where: { collegeId: "college-1", studentStatus: "ACTIVE", isActive: true },
     });
 
     expect(db.test.count).toHaveBeenCalledWith({

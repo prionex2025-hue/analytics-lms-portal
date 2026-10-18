@@ -101,7 +101,8 @@ const buildStudentPassoutSnapshot = (student = {}) => ({
   batchId: student.batchId || null,
   batchIds: Array.isArray(student.batchIds) ? student.batchIds : [],
   batchName: student.batch?.name || "",
-  yearAtPassout: Number(student.year || 4),
+  // Never fabricate a year: use the recorded academic year when present.
+  yearAtPassout: student.year == null ? null : Number(student.year),
 });
 
 const incrementStat = (map, key, label) => {
@@ -147,6 +148,149 @@ const tagPassoutSubmissions = async ({ db, students, passoutYear, passoutCohortI
   }
 
   return updatedSubmissions;
+};
+
+/**
+ * Revoke every session a student currently holds: bump the token version (so
+ * existing access tokens fail their DB principal check), revoke refresh tokens
+ * and drop the cached auth state. Best-effort, but the authoritative
+ * studentStatus change blocks re-authentication on the next request regardless.
+ */
+const revokeStudentSessions = async (db, studentId, now = new Date(), reason = "PASSOUT") => {
+  const { bumpPrincipalTokenVersion, invalidatePrincipalAuthCache } = require("./auth-revocation.service");
+  const { invalidateRefreshTokenRecord } = require("./refresh-token-cache.service");
+
+  // Bumping the token version invalidates every access token already issued to
+  // this student (the per-request principal check compares tokenVersion against
+  // the stored value). Revoking the refresh tokens stops the client from minting
+  // a fresh access token carrying the new version.
+  await bumpPrincipalTokenVersion(db, "student", studentId);
+
+  const activeTokens = await db.studentRefreshToken
+    .findMany({ where: { userId: studentId, revokedAt: null } })
+    .catch(() => []);
+
+  if (activeTokens.length) {
+    await db.studentRefreshToken.updateMany({
+      where: { userId: studentId, revokedAt: null },
+      data: { revokedAt: now, revokedReason: reason },
+    });
+    await Promise.all(activeTokens.map((record) => invalidateRefreshTokenRecord("student", record)));
+  }
+
+  await invalidatePrincipalAuthCache("student", studentId);
+};
+
+/**
+ * Runs `task` with a session-bound client when the data layer supports
+ * transactions (replica set), and degrades to a plain call on standalone
+ * MongoDB — matching `dbClient.$transaction`'s own behavior. Kept here so the
+ * promotion primitive is transactional in production and unit-test mocks (which
+ * have no `$transaction`) keep working.
+ */
+const runInTransaction = async (db, task) =>
+  typeof db?.$transaction === "function" ? db.$transaction(task) : task(db);
+
+/**
+ * The single authoritative way to move one student into the PASSOUT state.
+ *
+ * Both promotion pipelines (the annual college-wide promotion and the scoped
+ * passout job) call this, so they can never diverge. It is idempotent: the status
+ * flip is guarded on the student still being ACTIVE in the given college, so a
+ * replayed job or a double-click cannot double-promote or corrupt history.
+ *
+ * The status flip and the submission tagging run inside one transaction, so a
+ * partially-promoted student cannot exist. The snapshot, status-history event and
+ * session revocation are best-effort and run after the commit: they must never
+ * abort the committed promotion, and a failed write inside a MongoDB transaction
+ * would abort it.
+ */
+const promoteStudentToPassout = async ({
+  db,
+  studentId,
+  collegeId,
+  passoutYear: rawPassoutYear,
+  passoutCohortId = null,
+  actorId = null,
+  actorType = "SYSTEM",
+  now = new Date(),
+  tagSubmissions = true,
+  manageTransaction = true,
+}) => {
+  const passoutYear = normalizePassoutYear(rawPassoutYear);
+
+  const applyCore = async (tx) => {
+    const updated = await tx.student.update({
+      where: { id: studentId, collegeId, studentStatus: STUDENT_STATUS.ACTIVE },
+      data: {
+        studentStatus: STUDENT_STATUS.PASSOUT,
+        isActive: false,
+        // Compatibility mirror only; `studentStatus` is the authoritative scope.
+        lifecycleStatus: STUDENT_LIFECYCLE_STATUS.ALUMNI,
+        disabledReason: "PASSOUT",
+        disabledAt: now,
+        archivedAt: now,
+        archivedBy: actorId,
+        archivedByAdminId: actorId,
+        passoutYear,
+        ...(passoutCohortId ? { passoutCohortId } : {}),
+      },
+    });
+
+    if (!updated) {
+      return { ok: false, reason: "ALREADY_PROCESSED_OR_CHANGED" };
+    }
+
+    // Normalize the promoted record so downstream side effects have the identity
+    // fields even if the data layer returns a partial object.
+    const promoted = { ...updated, id: studentId, collegeId };
+
+    const updatedSubmissions = tagSubmissions
+      ? await tagPassoutSubmissions({ db: tx, students: [promoted], passoutYear, passoutCohortId })
+      : 0;
+
+    return { ok: true, student: promoted, updatedSubmissions };
+  };
+
+  const result = manageTransaction ? await runInTransaction(db, applyCore) : await applyCore(db);
+  if (!result.ok) {
+    return result;
+  }
+
+  const promoted = result.student;
+
+  try {
+    await db.student.update({
+      where: { id: studentId },
+      data: { passoutSnapshot: buildStudentPassoutSnapshot(promoted) },
+    });
+  } catch (_error) {
+    // A missing snapshot must never block the status change.
+  }
+
+  try {
+    await recordStudentStatusChange({
+      db,
+      student: promoted,
+      previousStatus: STUDENT_STATUS.ACTIVE,
+      newStatus: STUDENT_LIFECYCLE_STATUS.ALUMNI,
+      reason: "PASSOUT",
+      effectiveDate: now,
+      actorId,
+      actorType,
+      metadata: { passoutYear, passoutCohortId, studentStatus: STUDENT_STATUS.PASSOUT },
+    });
+  } catch (_error) {
+    // Status history is best-effort; the authoritative status is already set.
+  }
+
+  try {
+    await revokeStudentSessions(db, studentId, now, "PASSOUT");
+  } catch (_error) {
+    // See revokeStudentSessions: the status change is the real lockout.
+  }
+
+  return result;
 };
 
 const promoteStudentsForPassout = async ({
@@ -226,38 +370,25 @@ const promoteStudentsForPassout = async ({
 
     let transitionedToAlumni = { count: 0 };
     if (prior4Ids.length > 0) {
-      transitionedToAlumni = await db.student.updateMany({
-        where: { collegeId, id: { in: prior4Ids } },
-        data: {
-          isActive: false,
-          lifecycleStatus: STUDENT_LIFECYCLE_STATUS.ALUMNI,
-          disabledReason: "PASSOUT",
-          disabledAt: now,
+      // One authoritative promotion primitive shared with the scoped passout job,
+      // so the two pipelines can never diverge. The cohort's submissions are
+      // tagged in bulk below, so per-student tagging is skipped here.
+      let promotedCount = 0;
+      for (const student of prior4Students) {
+        const promotion = await promoteStudentToPassout({
+          db,
+          studentId: student.id,
+          collegeId,
           passoutYear,
           passoutCohortId: cohort.id,
-        },
-      });
-
-      for (const student of prior4Students) {
-        await db.student.update({
-          where: { id: student.id },
-          data: {
-            passoutSnapshot: buildStudentPassoutSnapshot(student),
-          },
-        });
-
-        await recordStudentStatusChange({
-          db,
-          student,
-          previousStatus: student.lifecycleStatus,
-          newStatus: STUDENT_LIFECYCLE_STATUS.ALUMNI,
-          reason: "PASSOUT",
-          effectiveDate: now,
           actorId,
           actorType,
-          metadata: { passoutYear, passoutCohortId: cohort.id, previousYear: student.year },
+          now,
+          tagSubmissions: false,
         });
+        if (promotion.ok) promotedCount += 1;
       }
+      transitionedToAlumni = { count: promotedCount };
     }
 
     const updatedSubmissions = await tagPassoutSubmissions({
@@ -325,5 +456,8 @@ module.exports = {
   buildAcademicLabel,
   buildStudentPassoutSnapshot,
   promoteStudentsForPassout,
+  promoteStudentToPassout,
+  revokeStudentSessions,
   tagPassoutSubmissions,
+  runInTransaction,
 };

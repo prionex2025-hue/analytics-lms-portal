@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useSearchParams } from "react-router-dom";
+import { useLocation, useSearchParams } from "react-router-dom";
 import { superAdminApi } from "@/services/api";
 import useSavedReportViews from "@/hooks/useSavedReportViews";
 import useDebouncedValue from "@/hooks/useDebouncedValue";
@@ -126,28 +126,26 @@ function ModeHeader({ title, description, children }) {
 
 const YEAR_OPTIONS = ["1", "2", "3", "4"];
 
-// Academic status replaces the old current/passout/all scope filter: it names
-// every lifecycle state a student record can be in.
+// The canonical reporting scopes. Current Reports covers ACTIVE students only;
+// the Passout Reports Library covers PASSOUT students only. There is no mixed
+// "all" scope and no per-legacy-status scope: those choices are gone from the
+// UI and are normalized server-side too.
 const ACADEMIC_STATUS_OPTIONS = [
   { value: "current", label: "Current" },
-  { value: "graduated", label: "Graduated" },
-  { value: "on_hold", label: "On Hold" },
-  { value: "withdrawn", label: "Withdrawn" },
-  { value: "transferred", label: "Transferred" },
-  { value: "archived", label: "Archived" },
-  { value: "all", label: "All" },
 ];
 
-// Mirrors the server's academicStatus -> studentScope mapping, so the legacy
-// `studentScope` param we still send can never contradict the chosen status.
+// Mirrors the server's academicStatus -> studentScope mapping. Legacy values
+// ("graduated", "all") are still accepted so old bookmarks/saved views never
+// break, but they are normalized into exactly one of the two real workspaces and
+// can never produce a mixed-status result.
 const academicStatusToStudentScope = (status) => {
-  if (status === "graduated") return "passout";
-  if (status === "all") return "all";
+  if (status === "passout" || status === "graduated" || status === "all") return "passout";
   return "current";
 };
 
-// Passout year / cohort only exist for students who have already left.
-const PASSOUT_STATUSES = new Set(["graduated", "all"]);
+// Legacy aliases that should map onto the passout workspace when encountering an
+// old URL or saved view.
+const PASSOUT_STATUSES = new Set(["passout", "graduated", "all"]);
 
 // Every report query carries these two; `all` is a real choice for both, so it
 // must survive query-string serialisation instead of being dropped as "unset".
@@ -210,18 +208,36 @@ const formatSecondsShort = (seconds) => {
   return mins > 0 ? `${mins}m ${secs}s` : `${secs}s`;
 };
 
-export default function ReportsPage() {
+export default function ReportsPage({ isLibrary = false } = {}) {
+  const location = useLocation();
+  const isPassoutLibrary = isLibrary || (location.pathname ? location.pathname.includes("passout-reports") : false);
   const [searchParams, setSearchParams] = useSearchParams();
-  const mode = REPORT_MODES.some((item) => item.key === searchParams.get("mode")) ? searchParams.get("mode") : "overview";
+  const effectiveReportModes = useMemo(() => {
+    if (isPassoutLibrary) {
+      return REPORT_MODES.filter((m) => m.key !== "at-risk");
+    }
+    return REPORT_MODES;
+  }, [isPassoutLibrary]);
+  const mode = effectiveReportModes.some((item) => item.key === searchParams.get("mode")) ? searchParams.get("mode") : "overview";
   const collegeId = searchParams.get("college") || "";
   const departmentId = searchParams.get("department") || "";
   const testId = searchParams.get("test") || "all";
   const studentId = searchParams.get("student_id") || "";
-  const rawAcademicStatus = searchParams.get("academicStatus") || "current";
-  const academicStatus = ACADEMIC_STATUS_OPTIONS.some((item) => item.value === rawAcademicStatus) ? rawAcademicStatus : "current";
+  const defaultAcademicStatus = isPassoutLibrary ? "passout" : "current";
+  const rawAcademicStatus = searchParams.get("academicStatus") || defaultAcademicStatus;
+  const academicStatus =
+    isPassoutLibrary
+      ? "passout"
+      : ACADEMIC_STATUS_OPTIONS.some((item) => item.value === rawAcademicStatus)
+        ? rawAcademicStatus
+        : defaultAcademicStatus;
+  // Route the report calls to the workspace-specific backend mount. The server
+  // binds the workspace from the route (not from our query params), so this is
+  // the mechanism that keeps the two workspaces from ever mixing.
+  const reportApi = isPassoutLibrary ? superAdminApi.passoutReports : superAdminApi;
   // Legacy param, still sent to the API so older builds keep filtering correctly.
   const studentScope = academicStatusToStudentScope(academicStatus);
-  const showPassoutFilters = PASSOUT_STATUSES.has(academicStatus);
+  const showPassoutFilters = isPassoutLibrary || PASSOUT_STATUSES.has(academicStatus);
   const passoutYear = searchParams.get("passout_year") || "";
   const passoutCohortId = searchParams.get("passout_cohort") || "";
   const batchId = searchParams.get("batch_id") || "";
@@ -261,7 +277,11 @@ export default function ReportsPage() {
   const [builderOpen, setBuilderOpen] = useState(false);
   const [csvBusy, setCsvBusy] = useState(false);
   const [violationDialog, setViolationDialog] = useState({ open: false, studentName: "", events: [] });
-  const { views: savedViews, saveView, removeView } = useSavedReportViews("super-admin-report");
+  // Saved views are partitioned by workspace so a Current Reports view can never
+  // be loaded into the Passout Reports Library (or vice versa).
+  const { views: savedViews, saveView, removeView } = useSavedReportViews(
+    isPassoutLibrary ? "super-admin-passout" : "super-admin-report"
+  );
   const [exportState, setExportState] = useState({
     status: "idle",
     progress: 0,
@@ -372,7 +392,7 @@ export default function ReportsPage() {
       debouncedRosterSearch,
     ],
     queryFn: () =>
-      superAdminApi.getReportAnalytics(
+      reportApi.getReportAnalytics(
         toQueryString(
           {
             collegeId,
@@ -421,7 +441,7 @@ export default function ReportsPage() {
   const testsListQuery = useQuery({
     queryKey: ["super-report-tests-list-v2", collegeId, departmentId, batchId, testsPage, testsSort, testsStatus, testsSearch.trim(), studentYear, academicStatus, passoutYear, passoutCohortId, dateFrom, dateTo],
     queryFn: () =>
-      superAdminApi.getReportTests(
+      reportApi.getReportTests(
         toQueryString(
           {
             collegeId,
@@ -455,7 +475,7 @@ export default function ReportsPage() {
   const itemAnalysisQuery = useQuery({
     queryKey: ["super-report-item-analysis-v1", collegeId, testId, academicStatus, passoutYear, passoutCohortId],
     queryFn: () =>
-      superAdminApi.getReportItemAnalysis(
+      reportApi.getReportItemAnalysis(
         toQueryString(
           { collegeId, testId, academicStatus, studentScope, passoutYear: passoutYear || undefined, passoutCohortId: passoutCohortId || undefined },
           SCOPE_QUERY_OPTIONS
@@ -469,7 +489,7 @@ export default function ReportsPage() {
   const integrityQuery = useQuery({
     queryKey: ["super-report-integrity-v1", collegeId, testId, academicStatus, passoutYear, passoutCohortId],
     queryFn: () =>
-      superAdminApi.getReportIntegrity(
+      reportApi.getReportIntegrity(
         toQueryString(
           { collegeId, testId, academicStatus, studentScope, passoutYear: passoutYear || undefined, passoutCohortId: passoutCohortId || undefined },
           SCOPE_QUERY_OPTIONS
@@ -486,7 +506,7 @@ export default function ReportsPage() {
   const testTableQuery = useQuery({
     queryKey: ["super-report-test-table-v1", collegeId, departmentId, batchId, testId, detailPage, detailSearch.trim(), deepDiveSort, studentYear, academicStatus, passoutYear, passoutCohortId, dateFrom, dateTo],
     queryFn: () =>
-      superAdminApi.getReportTable(
+      reportApi.getReportTable(
         toQueryString(
           {
             collegeId,
@@ -517,7 +537,7 @@ export default function ReportsPage() {
   const atRiskQuery = useQuery({
     queryKey: ["super-report-at-risk-v1", collegeId, departmentId, batchId, studentYear, academicStatus, passoutYear, passoutCohortId],
     queryFn: () =>
-      superAdminApi.getReportAtRisk(
+      reportApi.getReportAtRisk(
         toQueryString(
           {
             collegeId,
@@ -540,7 +560,7 @@ export default function ReportsPage() {
   const studentDetailQuery = useQuery({
     queryKey: ["super-report-student-detail-v4", collegeId, departmentId, testId, studentId, studentYear, academicStatus, passoutYear, passoutCohortId],
     queryFn: () =>
-      superAdminApi.getReportAnalytics(
+      reportApi.getReportAnalytics(
         toQueryString(
           {
             collegeId,
@@ -597,7 +617,12 @@ export default function ReportsPage() {
   const passoutCohorts = Array.isArray(passoutCohortsQuery.data?.data) ? passoutCohortsQuery.data.data : [];
   const allBatches = Array.isArray(batchesQuery.data?.data) ? batchesQuery.data.data : [];
   const selectedBatch = allBatches.find((item) => String(item.id) === String(batchId)) || null;
-  const passoutYearOptions = [...new Set(passoutCohorts.map((cohort) => String(cohort.passoutYear || "")).filter(Boolean))];
+  // Years come from the cohort list AND from PASSOUT students with no cohort
+  // (scoped promotions), so the filter never hides a real passout year.
+  const passoutYearOptions = [...new Set([
+    ...passoutCohorts.map((cohort) => String(cohort.passoutYear || "")),
+    ...(Array.isArray(passoutCohortsQuery.data?.passoutYears) ? passoutCohortsQuery.data.passoutYears.map((year) => String(year)) : []),
+  ].filter(Boolean))].sort((a, b) => Number(b) - Number(a));
   const visiblePassoutCohorts = passoutCohorts.filter((cohort) => !passoutYear || String(cohort.passoutYear) === String(passoutYear));
   const scope = scopeQuery.data || {};
   const testsList = Array.isArray(testsListQuery.data?.data) ? testsListQuery.data.data : [];
@@ -797,7 +822,7 @@ export default function ReportsPage() {
 
     pollRef.current = setInterval(async () => {
       try {
-        const status = await superAdminApi.getReportJobStatus(jobId);
+        const status = await reportApi.getReportJobStatus(jobId);
         setExportState((prev) => ({
           ...prev,
           status: status.status === "completed" ? "complete" : status.status === "failed" ? "failed" : "polling",
@@ -849,7 +874,7 @@ export default function ReportsPage() {
     setExportState({ status: "loading", progress: 0, downloadUrl: "", expiresAt: null, jobId: "", errorMessage: "" });
 
     try {
-      const result = await superAdminApi.generateReport({
+      const result = await reportApi.generateReport({
         type: reportType,
         filters: {
           collegeId,
@@ -909,7 +934,7 @@ export default function ReportsPage() {
         },
         SCOPE_QUERY_OPTIONS
       );
-      const blob = format === "xlsx" ? await superAdminApi.exportReportXlsx(params) : await superAdminApi.exportReportCsv(params);
+      const blob = format === "xlsx" ? await superAdminApi.exportReportXlsx(params) : await reportApi.exportReportCsv(params);
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
@@ -941,14 +966,14 @@ export default function ReportsPage() {
   };
 
   const handleViolationReview = async (review) => {
-    await superAdminApi.reviewReportAnomaly(review);
+    await reportApi.reviewReportAnomaly(review);
     testTableQuery.refetch();
     studentDetailQuery.refetch();
   };
 
   const downloadJob = async (jobId, retried = false) => {
     try {
-      const blob = await superAdminApi.downloadReport(jobId);
+      const blob = await reportApi.downloadReport(jobId);
       const pdfBlob = blob.type === "application/pdf" ? blob : new Blob([blob], { type: "application/pdf" });
       const url = URL.createObjectURL(pdfBlob);
       const link = document.createElement("a");
@@ -963,7 +988,7 @@ export default function ReportsPage() {
       const message = toExportErrorMessage(error);
       if (error?.code === "REPORT_URL_EXPIRED" && !retried) {
         try {
-          await superAdminApi.regenerateReportLink(jobId);
+          await reportApi.regenerateReportLink(jobId);
           await downloadJob(jobId, true);
           return;
         } catch (refreshError) {
@@ -983,7 +1008,7 @@ export default function ReportsPage() {
     try {
       const isExpired = exportState.expiresAt && new Date(exportState.expiresAt).getTime() <= Date.now();
       if (isExpired) {
-        const refreshed = await superAdminApi.regenerateReportLink(exportState.jobId);
+        const refreshed = await reportApi.regenerateReportLink(exportState.jobId);
         setExportState((prev) => ({ ...prev, downloadUrl: refreshed.resultUrl || prev.downloadUrl, expiresAt: refreshed.expiresAt || prev.expiresAt }));
       }
       await downloadJob(exportState.jobId);
@@ -1209,7 +1234,11 @@ export default function ReportsPage() {
     testsScopeLabel !== (selectedCollege?.name || "Selected college") ? testsScopeLabel : null,
     selectedStudent?.name ? `Student: ${selectedStudent.name}` : null,
     studentYear ? `${studentYear} year` : null,
-    academicStatus !== "current" ? ACADEMIC_STATUS_OPTIONS.find((option) => option.value === academicStatus)?.label : null,
+    academicStatus !== "current"
+      ? academicStatus === "passout"
+        ? "Passout"
+        : ACADEMIC_STATUS_OPTIONS.find((option) => option.value === academicStatus)?.label
+      : null,
   ].filter(Boolean).join(" · ");
 
   const renderTestsListCard = () => (
@@ -1551,9 +1580,13 @@ export default function ReportsPage() {
       {error ? <ErrorState title="Report error" description={error} /> : null}
 
       <PageHeader
-        eyebrow="Reporting dashboard"
-        title="Reports"
-        description="College, department, and student performance analytics with integrity tracking."
+        eyebrow={isPassoutLibrary ? "Passout Reports Library" : "Reporting dashboard"}
+        title={isPassoutLibrary ? "Passout Reports Library" : "Reports"}
+        description={
+          isPassoutLibrary
+            ? "Historical academic records and performance analytics for passout students across colleges."
+            : "College, department, and student performance analytics with integrity tracking."
+        }
         actions={
           exportState.status === "idle" ? (
             <Button
@@ -1581,7 +1614,7 @@ export default function ReportsPage() {
       <section className="min-w-0 space-y-4 rounded-xl border border-border bg-card p-4 shadow-xs sm:p-5">
         <div className="-mx-4 border-b border-border px-4 sm:-mx-5 sm:px-5">
           <TabNav
-            tabs={REPORT_MODES.map((item) => ({ key: item.key, label: item.label }))}
+            tabs={effectiveReportModes.map((item) => ({ key: item.key, label: item.label }))}
             active={mode}
             onChange={handleModeSwitch}
             className="border-b-0"
@@ -1637,10 +1670,10 @@ export default function ReportsPage() {
             <select
               value={academicStatus}
               onChange={(event) => handleAcademicStatusChange(event.target.value)}
-              disabled={!collegeId}
+              disabled={!collegeId || isPassoutLibrary}
               className="ui-select w-full"
             >
-              {ACADEMIC_STATUS_OPTIONS.map((option) => (
+              {(isPassoutLibrary ? [{ value: "passout", label: "Passout" }] : ACADEMIC_STATUS_OPTIONS).map((option) => (
                 <option key={option.value} value={option.value}>{option.label}</option>
               ))}
             </select>

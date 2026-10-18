@@ -39,6 +39,12 @@ const FORMATS = [
   { value: "xlsx", label: "Excel" },
 ];
 
+// Export rules by selected-test count (enforced the same way on the backend):
+//   0 -> the export follows the current tab (all tests in scope)
+//   1 -> PDF, CSV or Excel
+//   >1 -> consolidated Excel (.xlsx) only; PDF/CSV are rejected server-side.
+const MULTI_TEST_FORMAT = "xlsx";
+
 const formatShortDate = (value) => {
   const date = new Date(value);
   return Number.isFinite(date.getTime()) ? date.toLocaleDateString() : "";
@@ -81,6 +87,14 @@ export default function ReportBuilderDialog({
   const searchTerm = testSearch.trim().toLowerCase();
   const visibleTests = searchTerm ? testOptions.filter((test) => test.title.toLowerCase().includes(searchTerm)) : testOptions;
 
+  // Several selected tests produce a consolidated workbook only. Snap the
+  // format to Excel whenever the selection crosses that boundary so a stale
+  // PDF choice can never reach the backend.
+  const isMultiTest = selectedTestIds.length > 1;
+  useEffect(() => {
+    if (isMultiTest && format !== MULTI_TEST_FORMAT) setFormat(MULTI_TEST_FORMAT);
+  }, [isMultiTest, format]);
+
   const blockedReason = useMemo(() => {
     if (selectedType.requires === "student" && !hasStudent) return "Select a student first (Student tab) to generate this report.";
     if (selectedType.requires === "test" && selectedTestIds.length === 0) return "Select at least one test for a test report.";
@@ -95,19 +109,21 @@ export default function ReportBuilderDialog({
     });
   };
 
-  const formatHint = format === "pdf"
-    ? selectedTestIds.length > 1
-      ? "PDF with a test-wise results page: each student's score in each selected test."
-      : "Formatted PDF, generated in the background."
-    : selectedTestIds.length > 0
-      ? "One row per student per selected test."
-      : "Rows for the data on the current tab.";
+  const formatHint = isMultiTest
+    ? `${selectedTestIds.length} tests selected: only a consolidated Excel workbook is available (one column group per test).`
+    : format === "pdf"
+      ? "Formatted PDF, generated in the background."
+      : selectedTestIds.length === 1
+        ? "One row per student for the selected test."
+        : "Rows for the data on the current tab.";
 
   const handleGenerate = () => {
     if (blockedReason) return;
+    // Multi-test requests may only ever ask for the consolidated workbook.
+    const resolvedFormat = isMultiTest ? MULTI_TEST_FORMAT : format;
     onGenerate({
       type,
-      format,
+      format: resolvedFormat,
       filters: {
         testIds: selectedTestIds,
         remarks: remarks.trim() || undefined,
@@ -196,17 +212,23 @@ export default function ReportBuilderDialog({
           <div className="space-y-1 text-xs text-text-secondary">
             <span>Format</span>
             <div role="group" aria-label="Report format" className="flex overflow-hidden rounded-lg border border-border">
-              {FORMATS.map((item) => (
-                <button
-                  key={item.value}
-                  type="button"
-                  aria-pressed={format === item.value}
-                  onClick={() => setFormat(item.value)}
-                  className={`flex-1 px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring ${format === item.value ? "bg-primary text-primary-foreground" : "bg-background text-text-primary hover:bg-muted"}`}
-                >
-                  {item.label}
-                </button>
-              ))}
+              {FORMATS.map((item) => {
+                const disabled = isMultiTest && item.value !== MULTI_TEST_FORMAT;
+                const pressed = isMultiTest ? item.value === MULTI_TEST_FORMAT : format === item.value;
+                return (
+                  <button
+                    key={item.value}
+                    type="button"
+                    aria-pressed={pressed}
+                    disabled={disabled}
+                    title={disabled ? "Multiple tests export as a consolidated Excel workbook only" : undefined}
+                    onClick={() => !disabled && setFormat(item.value)}
+                    className={`flex-1 px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring ${pressed ? "bg-primary text-primary-foreground" : "bg-background text-text-primary hover:bg-muted"} ${disabled ? "cursor-not-allowed opacity-40" : ""}`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
             </div>
             <span className="block text-[11px] text-text-secondary">{formatHint}</span>
           </div>

@@ -26,11 +26,13 @@ jest.mock("../../services/report-lookup.service", () => ({
 
 const { buildInstitutionReportPayload } = require("../../services/admin-department-report.service");
 const { generateAdminReportHTML } = require("../../services/report-formatter.service");
-const { buildTestResultRows, parseExportTestIds } = require("../../services/report-export-datasets.service");
+const { buildTestResultRows, parseExportTestIds, buildConsolidatedStudentRows } = require("../../services/report-export-datasets.service");
+const { buildConsolidatedResultsXlsx } = require("../../services/consolidated-xlsx-export.service");
 const { generateReportSchema } = require("../../schemas/Admin/admin-core.schema");
 const { generateReport } = require("../../controllers/Admin/reports.controller");
 const { generateSuperReport } = require("../../controllers/SuperAdmin/reports.controller");
-const { exportSuperReportCsv } = require("../../controllers/SuperAdmin/advanced-reports.controller");
+const { exportSuperReportCsv, exportSuperReportXlsx } = require("../../controllers/SuperAdmin/advanced-reports.controller");
+const { exportReportCsv, exportReportXlsx } = require("../../controllers/Admin/reports.controller");
 
 const COLLEGE_ID = "64b000000000000000000001";
 
@@ -178,18 +180,20 @@ describe("report generation accepts a test selection", () => {
     expect(stored.testIds).toBeUndefined();
   });
 
-  it("stores several tests after checking they belong to the college", async () => {
+  it("rejects a multi-test PDF generation (consolidated Excel only)", async () => {
     const db = {
       test: { findMany: jest.fn(async () => [{ id: "t1" }, { id: "t2" }]) },
-      reportJob: { create: jest.fn(async ({ data }) => ({ id: "job-1", status: "QUEUED", ...data })) },
+      reportJob: { create: jest.fn() },
     };
     models.init.mockResolvedValue({ dbClient: db });
 
     const response = await invoke(generateReport, collegeAdminReq({ testIds: ["t1", "t2", "t1"] }));
 
-    expect(response.statusCode).toBe(202);
+    expect(response.statusCode).toBe(422);
+    expect(response.payload.code).toBe("MULTI_TEST_PDF_UNSUPPORTED");
+    // The college check still runs first, then the format rule blocks the job.
     expect(db.test.findMany.mock.calls[0][0].where).toEqual({ id: { in: ["t1", "t2"] }, collegeId: COLLEGE_ID });
-    expect(db.reportJob.create.mock.calls[0][0].data.filters).toMatchObject({ testIds: ["t1", "t2"] });
+    expect(db.reportJob.create).not.toHaveBeenCalled();
   });
 
   it("rejects a selection with a test from another college", async () => {
@@ -218,23 +222,21 @@ describe("report generation accepts a test selection", () => {
     expect(db.reportJob.create).not.toHaveBeenCalled();
   });
 
-  it("super admin: stores several tests of the selected college", async () => {
+  it("super admin: rejects a multi-test PDF generation (consolidated Excel only)", async () => {
     const db = {
       college: { findUnique: jest.fn(async () => ({ id: COLLEGE_ID, isActive: true })) },
       test: { findMany: jest.fn(async () => [{ id: "t1" }, { id: "t2" }]) },
-      superReportJob: { create: jest.fn(async ({ data }) => ({ id: "sjob-1", status: "QUEUED", ...data })) },
+      superReportJob: { create: jest.fn() },
     };
     models.init.mockResolvedValue({ dbClient: db });
 
-    const response = await invoke(generateSuperReport, {
-      body: { type: "COMPREHENSIVE", filters: { collegeId: COLLEGE_ID, testIds: ["t1", "t2"] } },
-      superAdmin: { id: "super-1" },
-    });
-
-    expect(response.statusCode).toBe(202);
-    const stored = db.superReportJob.create.mock.calls[0][0].data.filters;
-    expect(stored.testIds).toEqual(["t1", "t2"]);
-    expect(stored.testId).toBeUndefined();
+    await expect(
+      invoke(generateSuperReport, {
+        body: { type: "COMPREHENSIVE", filters: { collegeId: COLLEGE_ID, testIds: ["t1", "t2"] } },
+        superAdmin: { id: "super-1" },
+      })
+    ).rejects.toMatchObject({ statusCode: 422, code: "MULTI_TEST_PDF_UNSUPPORTED" });
+    expect(db.superReportJob.create).not.toHaveBeenCalled();
   });
 
   it("super admin: rejects a test from another college", async () => {
@@ -326,7 +328,153 @@ describe("results export (one row per student per selected test)", () => {
     // The export honours the same academic scope the on-screen report uses, so a
     // graduate-only view can never silently include active students.
     expect(db.student.findMany.mock.calls[0][0].where).toMatchObject({
-      lifecycleStatus: { in: ["ALUMNI", "GRADUATED"] },
+      studentStatus: "PASSOUT",
     });
+  });
+
+  // Several selected tests are a consolidated workbook only. A CSV of one row
+  // per student per test stops being readable at that width, so the backend
+  // rejects it rather than emitting a wide, ambiguous file.
+  it("rejects a multi-test CSV export and allows the consolidated Excel instead", async () => {
+    const buildDb = () => ({
+      college: { findUnique: jest.fn(async () => ({ id: COLLEGE_ID, isActive: true, name: "CKCET", code: "CK" })) },
+      test: {
+        findMany: jest.fn(async () => [
+          { id: "t1", title: "Aptitude A", totalMarks: 100, startsAt: "2026-05-01T09:00:00Z", questions: [] },
+          { id: "t2", title: "Aptitude B", totalMarks: 50, startsAt: "2026-06-01T09:00:00Z", questions: [] },
+        ]),
+      },
+      student: { findMany: jest.fn(async () => [{ id: "s1", fullName: "Asha", enrollNumber: "R1", department: { name: "CSE" }, batch: { name: "A" } }]) },
+    });
+    models.init.mockResolvedValue({ dbClient: buildDb() });
+    collectSubmissions.mockResolvedValue({
+      rows: [{ id: "sub-1", userId: "s1", testId: "t1", score: 72, accuracy: 72, status: "SUBMITTED", timeSpentSeconds: 900, submittedAt: "2026-05-01T10:00:00Z" }],
+      truncated: false,
+    });
+
+    await expect(
+      invoke(exportSuperReportCsv, { query: { collegeId: COLLEGE_ID, dataset: "results", testIds: "t1,t2" } })
+    ).rejects.toMatchObject({ statusCode: 422, code: "MULTI_TEST_CSV_UNSUPPORTED" });
+
+    const xlsxResponse = await invoke(exportSuperReportXlsx, {
+      query: { collegeId: COLLEGE_ID, dataset: "results", testIds: "t1,t2" },
+    });
+    expect(xlsxResponse.statusCode).toBe(200);
+    expect(xlsxResponse.headers["content-type"]).toContain("spreadsheetml");
+    expect(xlsxResponse.headers["content-disposition"]).toContain("consolidated-test-results");
+    // A real workbook comes back, not a flat sheet.
+    expect(Buffer.isBuffer(xlsxResponse.body) || xlsxResponse.body instanceof Uint8Array).toBe(true);
+  });
+
+  it("shapes eligible students into one cell group per selected test", () => {
+    const rows = buildConsolidatedStudentRows({
+      scope: {
+        tests: [
+          { id: "t2", title: "Aptitude B", totalMarks: 50, startsAt: "2026-06-01T09:00:00Z" },
+          { id: "t1", title: "Aptitude A", totalMarks: 100, startsAt: "2026-05-01T09:00:00Z" },
+        ],
+      },
+      students: [
+        { id: "s1", fullName: "Asha", enrollNumber: "R1", department: { name: "CSE" }, batch: { name: "A" } },
+        { id: "s2", fullName: "Meera", enrollNumber: "R2", department: { name: "CSE" }, batch: { name: "A" } },
+      ],
+      attempts: [
+        { userId: "s1", testId: "t1", score: 90, scorePercent: 90, totalMarks: 100, status: "SUBMITTED", timeSpentSeconds: 600 },
+        { userId: "s1", testId: "t1", score: 40, scorePercent: 40, totalMarks: 100, status: "SUBMITTED", timeSpentSeconds: 100 },
+      ],
+    });
+
+    // Tests are ordered by date, so t1 (May) precedes t2 (June).
+    const byName = Object.fromEntries(rows.map((row) => [row.name, row]));
+    expect(byName.Asha.cells.map((cell) => [cell.testId, cell.status, cell.score, cell.scorePercent])).toEqual([
+      ["t1", "scored", 90, 90],
+      ["t2", "absent", null, null],
+    ]);
+    // Best attempt (90) wins over the later, lower one (40).
+    expect(byName.Asha.cells[0].maxMarks).toBe(100);
+    expect(byName.Asha.cells[0].timeTakenSeconds).toBe(600);
+    // An eligible student with no attempts keeps a row of absent cells.
+    expect(byName.Meera.cells.map((cell) => cell.status)).toEqual(["absent", "absent"]);
+  });
+
+  it("renders the consolidated workbook with one four-column group per test", async () => {
+    const buffer = await buildConsolidatedResultsXlsx({
+      titleReportLine: "CKCET - CSE - THIRD YEAR TEST REPORT",
+      tests: [
+        { code: "t1", title: "QUANTS", maxMarks: 15, startedAt: "2025-02-27T09:00:00Z" },
+        { code: "t2", title: "REASONING", maxMarks: 20, startedAt: "2025-03-01T09:00:00Z" },
+      ],
+      students: [
+        {
+          name: "ARCHANA.A",
+          cells: [
+            { code: "t1", status: "scored", score: 12, maxMarks: 15, scorePercent: 80, timeTakenSeconds: 1500, submitStatus: "SUBMITTED" },
+            { code: "t2", status: "absent" },
+          ],
+        },
+      ],
+    });
+
+    const ExcelJS = require("exceljs");
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(buffer);
+    const sheet = workbook.worksheets[0];
+
+    const value = (row, col) => sheet.getRow(row).getCell(col).value;
+    // Identity once, then one 4-column group per test.
+    expect(value(4, 1)).toBe("S.NO");
+    expect(value(4, 2)).toBe("NAME");
+    expect(value(4, 3)).toBe("Test (Max Marks:15)");
+    expect(value(4, 4)).toBe("percentage");
+    expect(value(4, 5)).toBe("Duration");
+    expect(value(4, 6)).toBe("Submit reason");
+    expect(value(4, 7)).toBe("Test (Max Marks:20)");
+    // Student row: attempt values in the first group, "Not Attempted" in the second.
+    expect(value(5, 1)).toBe(1);
+    expect(value(5, 2)).toBe("ARCHANA.A");
+    expect(value(5, 3)).toBe("12/15");
+    expect(value(5, 4)).toBe("80.0%");
+    expect(value(5, 7)).toBe("Not Attempted");
+    expect(value(5, 8)).toBe("Not Attempted");
+    expect(value(5, 9)).toBe("Not Attempted");
+    // The merged group headers span four columns each.
+    expect(sheet.model.merges).toEqual(expect.arrayContaining(["C2:F2", "G2:J2", "C3:F3", "G3:J3"]));
+  });
+
+  it("admin portal: rejects a multi-test CSV and serves the consolidated Excel", async () => {
+    const db = {
+      college: { findUnique: jest.fn(async () => ({ id: COLLEGE_ID, isActive: true, name: "CKCET", code: "CK" })) },
+      batch: { findMany: jest.fn(async () => []) },
+      department: { findMany: jest.fn(async () => []) },
+      test: {
+        findMany: jest.fn(async () => [
+          { id: "t1", title: "Aptitude A", totalMarks: 100, startsAt: "2026-05-01T09:00:00Z", questions: [{ marks: 100 }] },
+          { id: "t2", title: "Aptitude B", totalMarks: 50, startsAt: "2026-06-01T09:00:00Z", questions: [{ marks: 50 }] },
+        ]),
+      },
+      student: { findMany: jest.fn(async () => [{ id: "s1", fullName: "Asha", enrollNumber: "R1", departmentId: "d1", year: 3, department: { name: "CSE" }, batch: { name: "A" } }]) },
+    };
+    models.init.mockResolvedValue({ dbClient: db });
+    collectSubmissions.mockResolvedValue({
+      rows: [{ id: "sub-1", userId: "s1", testId: "t1", score: 72, accuracy: 72, status: "SUBMITTED", timeSpentSeconds: 900, submittedAt: "2026-05-01T10:00:00Z" }],
+      truncated: false,
+    });
+
+    const req = {
+      query: { collegeId: COLLEGE_ID, dataset: "results", testIds: "t1,t2" },
+      collegeId: COLLEGE_ID,
+      admin: { id: "a1", role: "COLLEGE_ADMIN" },
+      baseUrl: "/api/college-admin/reports",
+    };
+
+    await expect(invoke(exportReportCsv, req)).rejects.toMatchObject({
+      statusCode: 422,
+      code: "MULTI_TEST_CSV_UNSUPPORTED",
+    });
+
+    const xlsxResponse = await invoke(exportReportXlsx, req);
+    expect(xlsxResponse.statusCode).toBe(200);
+    expect(xlsxResponse.headers["content-type"]).toContain("spreadsheetml");
+    expect(xlsxResponse.headers["content-disposition"]).toContain("consolidated-test-results");
   });
 });

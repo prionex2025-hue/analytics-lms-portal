@@ -89,11 +89,50 @@ describe("ReportBuilderDialog", () => {
     expect(screen.getByRole("checkbox", { name: /Aptitude Test 1$/ })).toBeChecked();
     fireEvent.click(screen.getByRole("checkbox", { name: /Aptitude Test 3$/ }));
     fireEvent.click(screen.getByRole("button", { name: "Excel" }));
-    expect(screen.getByText("One row per student per selected test.")).toBeInTheDocument();
+    expect(screen.getByText(/consolidated Excel workbook/i)).toBeInTheDocument();
     fireEvent.change(screen.getByPlaceholderText("Notes to print on the report cover."), { target: { value: "Term 1" } });
     fireEvent.click(screen.getByRole("button", { name: "Generate" }));
 
     expect(onGenerate).toHaveBeenCalledWith({ type: "COMPREHENSIVE", format: "xlsx", filters: { testIds: ["t1", "t3"], remarks: "Term 1" } });
+  });
+
+  it("allows PDF and Excel for a single selected test", () => {
+    const onGenerate = vi.fn();
+    render(<ReportBuilderDialog open onOpenChange={vi.fn()} tests={TESTS} defaultTestIds={["t1"]} onGenerate={onGenerate} />);
+
+    expect(screen.getByRole("button", { name: "PDF" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Excel" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "PDF" })).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(screen.getByRole("button", { name: "Excel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Generate" }));
+
+    expect(onGenerate).toHaveBeenCalledWith(expect.objectContaining({ format: "xlsx" }));
+  });
+
+  it("forces the consolidated Excel format and disables PDF/CSV when several tests are selected", async () => {
+    const onGenerate = vi.fn();
+    render(<ReportBuilderDialog open onOpenChange={vi.fn()} tests={TESTS} defaultTestIds={["t1"]} onGenerate={onGenerate} />);
+
+    // Start on PDF with one test, then add a second: PDF/CSV must lock off.
+    fireEvent.click(screen.getByRole("checkbox", { name: /Aptitude Test 2$/ }));
+
+    await waitFor(() => expect(screen.getByRole("button", { name: "PDF" })).toBeDisabled());
+    expect(screen.getByRole("button", { name: "CSV" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Excel" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Excel" })).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(screen.getByRole("button", { name: "Generate" }));
+    expect(onGenerate).toHaveBeenCalledWith(expect.objectContaining({ format: "xlsx" }));
+  });
+
+  it("re-enables PDF when the selection drops back to one test", async () => {
+    render(<ReportBuilderDialog open onOpenChange={vi.fn()} tests={TESTS} defaultTestIds={["t1", "t2"]} onGenerate={vi.fn()} />);
+
+    expect(screen.getByRole("button", { name: "PDF" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox", { name: /Aptitude Test 2$/ }));
+
+    await waitFor(() => expect(screen.getByRole("button", { name: "PDF" })).toBeEnabled());
   });
 
   it("sends an empty selection (all tests) after Clear", () => {

@@ -92,12 +92,23 @@ describe("student year promotion controllers", () => {
       superAdmin: { id: "super-admin-1" },
     });
 
-    expect(db.student.updateMany.mock.calls.map(([args]) => args.where.year || "prior4")).toEqual([
+    expect(db.student.updateMany.mock.calls.map(([args]) => args.where.year).filter(Boolean)).toEqual([
       3,
       2,
       1,
-      "prior4",
     ]);
+    // The prior year-4 cohort is promoted through the shared per-student
+    // primitive (idempotent, guarded on the student still being ACTIVE).
+    const prior4Flips = db.student.update.mock.calls.filter(
+      ([args]) => args.data?.studentStatus === "PASSOUT"
+    );
+    expect(prior4Flips).toHaveLength(1);
+    expect(prior4Flips[0][0].where).toMatchObject({
+      id: "prior-year-4",
+      collegeId: "college-1",
+      studentStatus: "ACTIVE",
+    });
+    expect(prior4Flips[0][0].data).toMatchObject({ studentStatus: "PASSOUT", passoutCohortId: "cohort-1" });
     expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
       summary: {
         year1To2: 1,
@@ -132,12 +143,14 @@ describe("student year promotion controllers", () => {
       admin: { id: "admin-1" },
     });
 
-    expect(db.student.updateMany.mock.calls.map(([args]) => args.where.year || "prior4")).toEqual([
+    expect(db.student.updateMany.mock.calls.map(([args]) => args.where.year).filter(Boolean)).toEqual([
       3,
       2,
       1,
-      "prior4",
     ]);
+    expect(
+      db.student.update.mock.calls.some(([args]) => args.data?.studentStatus === "PASSOUT")
+    ).toBe(true);
   });
 
   it("denies department-scoped admins from promoting the whole college", async () => {

@@ -1,5 +1,6 @@
 import {
   Archive,
+  BookMarked,
   BookOpen,
   BookOpenCheck,
   Building2,
@@ -57,6 +58,7 @@ export const SUPER_ADMIN_NAV_GROUPS = [
     label: "Oversight",
     items: [
       { to: "/super-admin/reports", label: "Reports", icon: FileBarChart2 },
+      { to: "/super-admin/passout-reports", label: "Passout Reports Library", icon: BookMarked },
       { to: "/super-admin/escalations", label: "Escalations", icon: ShieldAlert, badgeKey: "pendingEscalations" },
       { to: "/super-admin/events", label: "Events", icon: CalendarDays },
     ],

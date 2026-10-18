@@ -9,9 +9,14 @@ const { collectSubmissions } = require("../../services/submission-batch.service"
 const { toCsv, buildFileName } = require("../../services/csv-export.service");
 const { buildXlsxBuffer, buildXlsxFileName } = require("../../services/xlsx-export.service");
 const {
+  buildConsolidatedResultsXlsx,
+  buildConsolidatedFileName,
+} = require("../../services/consolidated-xlsx-export.service");
+const {
   resolveExportDatasetConfig,
   buildAtRiskStudentInput,
   buildTestResultRows,
+  buildConsolidatedStudentRows,
   parseExportTestIds,
 } = require("../../services/report-export-datasets.service");
 const { buildSuperReportTestsPayload } = require("./reports.controller");
@@ -85,7 +90,7 @@ const resolveSuperTestScope = async ({ db, collegeId, departmentId, batchId, tes
   };
 };
 
-const loadSuperTestAttemptData = async ({ db, collegeId, testId }) => {
+const loadSuperTestAttemptData = async ({ db, collegeId, testId, filters = {} }) => {
   const scope = await resolveSuperTestScope({
     db,
     collegeId,
@@ -105,10 +110,42 @@ const loadSuperTestAttemptData = async ({ db, collegeId, testId }) => {
   const test = scope.tests.find((item) => String(item.id) === String(testId));
   if (!test) return { ok: false };
 
-  const { rows: submissions, truncated } = await collectSubmissions({
-    db,
-    where: { collegeId, testId, status: { in: SUBMITTED_STATUSES } },
+  // Constrain to the report workspace (ACTIVE vs PASSOUT) and other requested
+  // student filters before loading submissions. A Current Reports item-analysis
+  // must never include passout submissions, and the Library must never include
+  // active ones. An empty scope yields an empty result — never an unfiltered one.
+  const scopedStudents = await db.student.findMany({
+    where: {
+      collegeId,
+      ...buildStudentLifecycleWhere(filters),
+      ...(filters.departmentId ? { departmentId: filters.departmentId } : {}),
+      ...(filters.year ? { year: filters.year } : {}),
+      ...(filters.batchId ? { OR: [{ batchId: filters.batchId }, { batchIds: { in: [filters.batchId] } }] } : {}),
+    },
+    select: { id: true },
   });
+  const scopedStudentIds = scopedStudents.map((student) => String(student.id));
+
+  const { rows: submissions, truncated } = scopedStudentIds.length
+    ? await collectSubmissions({
+        db,
+        where: {
+          collegeId,
+          testId,
+          status: { in: SUBMITTED_STATUSES },
+          userId: { in: scopedStudentIds },
+          // Item analysis / integrity exports must honour the date window too.
+          ...(filters.dateFrom || filters.dateTo
+            ? {
+                submittedAt: {
+                  ...(filters.dateFrom ? { gte: new Date(filters.dateFrom) } : {}),
+                  ...(filters.dateTo ? { lte: new Date(filters.dateTo) } : {}),
+                },
+              }
+            : {}),
+        },
+      })
+    : { rows: [], truncated: false };
   // One student lookup for all submissions (was one query per submission).
   const userIds = uniqueIds(submissions.map((submission) => submission.userId));
   const userRows = userIds.length
@@ -141,7 +178,7 @@ const loadSuperScopedAttempts = async ({ db, collegeId, filters, onlyTestIds = n
     collegeId,
     departmentId: filters.departmentId,
     batchId: filters.batchId,
-    testSelect: { id: true, title: true, totalMarks: true, endsAt: true },
+    testSelect: { id: true, title: true, subject: true, totalMarks: true, startsAt: true, endsAt: true },
   });
 
   if (Array.isArray(onlyTestIds) && onlyTestIds.length > 0) {
@@ -202,6 +239,8 @@ const loadSuperScopedAttempts = async ({ db, collegeId, filters, onlyTestIds = n
           testId: true,
           score: true,
           accuracy: true,
+          status: true,
+          timeSpentSeconds: true,
           submittedAt: true,
           createdAt: true,
         },
@@ -228,15 +267,15 @@ const loadSuperScopedAttempts = async ({ db, collegeId, filters, onlyTestIds = n
   return { ok: true, scope, students, attempts, truncated };
 };
 
-const resolveSuperFilters = (query = {}) => {
+const resolveSuperFilters = (query = {}, req = {}) => {
   const validDateFrom = toValidDate(query.dateFrom);
   const validDateTo = toValidDate(query.dateTo);
   return {
     departmentId: normalizeId(query.departmentId) || undefined,
     batchId: normalizeId(query.batchId) || undefined,
     year: normalizeStudentYear(query.year) || undefined,
-    studentScope: normalizeStudentScope(query.studentScope),
-    academicStatus: normalizeAcademicStatus(query.academicStatus) || undefined,
+    studentScope: req.reportWorkspace ? req.reportWorkspace : normalizeStudentScope(query.studentScope),
+    academicStatus: req.reportWorkspace ? req.reportWorkspace : normalizeAcademicStatus(query.academicStatus) || undefined,
     passoutYear: normalizePassoutYear(query.passoutYear) || undefined,
     passoutCohortId: normalizeOptionalId(query.passoutCohortId) || undefined,
     dateFrom: validDateFrom ? validDateFrom.toISOString() : undefined,
@@ -246,8 +285,8 @@ const resolveSuperFilters = (query = {}) => {
 
 // Item analysis for one test in the selected college. Shared by the JSON
 // endpoint and the item-analysis export so the two can never diverge.
-const computeSuperItemAnalysis = async ({ db, collegeId, testId }) => {
-  const data = await loadSuperTestAttemptData({ db, collegeId, testId });
+const computeSuperItemAnalysis = async ({ db, collegeId, testId, filters = {} }) => {
+  const data = await loadSuperTestAttemptData({ db, collegeId, testId, filters });
   if (!data.ok) return { ok: false };
 
   const { test, submissions, attempts } = data;
@@ -297,7 +336,7 @@ const getSuperReportItemAnalysis = asyncHandler(async (req, res) => {
     throw new ApiError(400, "testId is required for item analysis", null, "TEST_ID_REQUIRED");
   }
 
-  const result = await computeSuperItemAnalysis({ db, collegeId, testId });
+  const result = await computeSuperItemAnalysis({ db, collegeId, testId, filters: resolveSuperFilters(req.query || {}, req) });
   if (!result.ok) {
     return res.status(200).json({ items: [], summary: { totalQuestions: 0, analysedQuestions: 0, flaggedQuestions: 0 }, test: null });
   }
@@ -320,7 +359,7 @@ const getSuperReportIntegrity = asyncHandler(async (req, res) => {
     throw new ApiError(400, "testId is required for integrity analytics", null, "TEST_ID_REQUIRED");
   }
 
-  const data = await loadSuperTestAttemptData({ db, collegeId, testId });
+  const data = await loadSuperTestAttemptData({ db, collegeId, testId, filters: resolveSuperFilters(req.query || {}, req) });
   if (!data.ok) {
     return res.status(200).json({
       summary: { totalViolations: 0, attempts: 0, flaggedAttempts: 0, cleanAttempts: 0, flaggedRate: 0, repeatOffenders: 0 },
@@ -359,7 +398,7 @@ const getSuperReportAtRisk = asyncHandler(async (req, res) => {
   const db = m.dbClient;
   const collegeId = normalizeId(req.query.collegeId);
   await assertActiveCollege(db, collegeId);
-  const filters = resolveSuperFilters(req.query || {});
+  const filters = resolveSuperFilters(req.query || {}, req);
 
   const data = await loadSuperScopedAttempts({ db, collegeId, filters });
   if (!data.ok) {
@@ -399,13 +438,13 @@ const getSuperReportAtRisk = asyncHandler(async (req, res) => {
  * the super admin cannot see in the UI) and the column definitions shared with the
  * admin export (so both portals produce identical spreadsheets).
  */
-const buildSuperExportDataset = async (req) => {
+const buildSuperExportDataset = async (req, format = "csv") => {
   const m = await models.init();
   const db = m.dbClient;
   const collegeId = normalizeId(req.query.collegeId);
   await assertActiveCollege(db, collegeId);
   const { dataset, config } = resolveExportDatasetConfig(req.query.dataset);
-  const filters = resolveSuperFilters(req.query || {});
+  const filters = resolveSuperFilters(req.query || {}, req);
   let rows = [];
 
   if (dataset === "at-risk") {
@@ -418,11 +457,43 @@ const buildSuperExportDataset = async (req) => {
     if (!testId) {
       throw new ApiError(400, "testId is required to export item analysis", null, "TEST_ID_REQUIRED");
     }
-    const result = await computeSuperItemAnalysis({ db, collegeId, testId });
+    const result = await computeSuperItemAnalysis({ db, collegeId, testId, filters });
     rows = result.ok ? result.items : [];
   } else if (dataset === "results") {
     const testIds = parseExportTestIds(req.query.testIds);
     const data = await loadSuperScopedAttempts({ db, collegeId, filters, onlyTestIds: testIds });
+    if (data.ok && data.scope?.testIds?.length > 1 && format !== "xlsx") {
+      // A multi-test selection is a consolidated report: Excel only. A CSV of
+      // one row per student per test stops being readable at this width.
+      throw new ApiError(
+        422,
+        "Multiple tests can only be exported as a consolidated Excel (.xlsx) report.",
+        { selectedTestCount: data.scope.testIds.length, allowedFormat: "xlsx" },
+        "MULTI_TEST_CSV_UNSUPPORTED"
+      );
+    }
+    if (data.ok && format === "xlsx") {
+      // The Excel export always follows the consolidated reference layout:
+      // identity columns once, one four-column group per selected test.
+      const college = await db.college.findUnique({
+        where: { id: collegeId },
+        select: { name: true, code: true },
+      });
+      const scopeLabel = [college?.name, college?.code].filter(Boolean).join(" - ");
+      return {
+        config,
+        rows: [],
+        consolidated: {
+          titleReportLine: scopeLabel ? `${scopeLabel} - Consolidated Test Report` : "Consolidated Test Report",
+          students: buildConsolidatedStudentRows(data),
+          tests: [...(data.scope.tests || [])].sort((a, b) => {
+            const at = new Date(a.startsAt || a.endsAt || 0).getTime() || 0;
+            const bt = new Date(b.startsAt || b.endsAt || 0).getTime() || 0;
+            return at - bt || String(a.title || "").localeCompare(String(b.title || ""));
+          }),
+        },
+      };
+    }
     rows = data.ok ? buildTestResultRows(data) : [];
   } else if (dataset === "tests") {
     const payload = await buildSuperReportTestsPayload({ ...req, query: { ...req.query, page: 1 } }, { all: true });
@@ -433,7 +504,7 @@ const buildSuperExportDataset = async (req) => {
 };
 
 const exportSuperReportCsv = asyncHandler(async (req, res) => {
-  const { config, rows } = await buildSuperExportDataset(req);
+  const { config, rows } = await buildSuperExportDataset(req, "csv");
   const csv = toCsv(config.columns, rows);
   res.setHeader("Content-Type", "text/csv; charset=utf-8");
   res.setHeader("Content-Disposition", `attachment; filename="${buildFileName(config.prefix)}"`);
@@ -441,7 +512,18 @@ const exportSuperReportCsv = asyncHandler(async (req, res) => {
 });
 
 const exportSuperReportXlsx = asyncHandler(async (req, res) => {
-  const { config, rows } = await buildSuperExportDataset(req);
+  const { config, rows, consolidated } = await buildSuperExportDataset(req, "xlsx");
+  if (consolidated) {
+    const buffer = await buildConsolidatedResultsXlsx({
+      titleReportLine: consolidated.titleReportLine || "Consolidated Test Report",
+      tests: consolidated.tests,
+      students: consolidated.students,
+    });
+    res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    res.setHeader("Content-Disposition", `attachment; filename="${buildConsolidatedFileName("consolidated-test-results")}"`);
+    res.status(200).send(Buffer.from(buffer));
+    return;
+  }
   const buffer = await buildXlsxBuffer({ sheetName: config.prefix, columns: config.columns, rows });
   res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
   res.setHeader("Content-Disposition", `attachment; filename="${buildXlsxFileName(config.prefix)}"`);

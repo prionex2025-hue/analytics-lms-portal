@@ -8,6 +8,7 @@ const {
   passoutPreviewSchema,
   passoutPromoteSchema,
   passoutJobParamSchema,
+  passoutApprovalSchema,
 } = require("../../schemas/Admin/admin-core.schema");
 const controller = require("../../controllers/Admin/passout.controller");
 
@@ -26,6 +27,8 @@ router.post("/promote", limiter, requirePermission("manage_students"), validate(
 router.get("/history", requireAnyPermission("manage_students", "view_students"), controller.getHistory);
 router.get("/jobs/:jobId", requireAnyPermission("manage_students", "view_students"), validate(passoutJobParamSchema), controller.getJob);
 router.post("/jobs/:jobId/retry", limiter, requirePermission("manage_students"), validate(passoutJobParamSchema), controller.retry);
+router.post("/jobs/:jobId/approve", limiter, requirePermission("manage_students"), validate(passoutApprovalSchema), controller.approve);
+router.post("/jobs/:jobId/reject", limiter, requirePermission("manage_students"), validate(passoutApprovalSchema), controller.reject);
 router.get("/archives/students", requireAnyPermission("manage_students", "view_students"), controller.getArchivedStudents);
 router.get("/archives/batches", requireAnyPermission("manage_batches", "view_batches"), controller.getArchivedBatches);
 

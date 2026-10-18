@@ -312,6 +312,14 @@ const passoutJobParamSchema = z.object({
   query: z.object({}).optional().default({}),
 });
 
+const passoutApprovalSchema = z.object({
+  body: z.object({
+    reason: z.string().trim().min(3).max(500).optional(),
+  }).optional().default({}),
+  params: z.object({ jobId: idSchema }),
+  query: z.object({}).optional().default({}),
+});
+
 const studentBulkImportJobParamSchema = z.object({
   body: z.object({}).optional().default({}),
   params: z.object({
@@ -664,6 +672,7 @@ module.exports = {
   passoutPreviewSchema,
   passoutPromoteSchema,
   passoutJobParamSchema,
+  passoutApprovalSchema,
   studentBulkImportJobParamSchema,
   updateAdminSettingsSchema,
   changeAdminPasswordSchema,

@@ -2,15 +2,16 @@ const crypto = require("crypto");
 const models = require("../models");
 const { ApiError } = require("../utils/http");
 const { withRedisLock } = require("./redis-lock.service");
-const { bumpPrincipalTokenVersion, invalidatePrincipalAuthCache } = require("./auth-revocation.service");
-const { invalidateRefreshTokenRecord } = require("./refresh-token-cache.service");
 const { createAuditLog } = require("./audit.service");
 const {
   STUDENT_STATUS,
   EXPECTED_PASSOUT_MONTH,
   getEligibilityDate,
   validateExpectedPassoutYear,
+  promoteStudentToPassout,
+  runInTransaction,
 } = require("./student-lifecycle.service");
+const { logger } = require("../utils/logger");
 
 const JOB_STATUS = Object.freeze({
   QUEUED: "QUEUED",
@@ -19,7 +20,22 @@ const JOB_STATUS = Object.freeze({
   COMPLETED: "COMPLETED",
   COMPLETED_WITH_ERRORS: "COMPLETED_WITH_ERRORS",
   FAILED: "FAILED",
+  REJECTED: "REJECTED",
 });
+
+// A PROCESSING job that has not been touched for this long is assumed abandoned
+// (worker crash / deploy mid-run) and is eligible for recovery.
+const STUCK_JOB_TIMEOUT_MS = 30 * 60 * 1000;
+
+const logJobDispatchFailure = (jobId, error) => {
+  logger.error("passout.job_dispatch_failed", { jobId, message: error?.message || String(error) });
+};
+
+// Fire-and-forget the processor, but never lose the failure: a thrown error used
+// to be swallowed (`.catch(() => null)`), leaving the job stranded in QUEUED.
+const schedulePassoutJob = (jobId) => {
+  setImmediate(() => processPassoutJob(jobId).catch((error) => logJobDispatchFailure(jobId, error)));
+};
 
 const IN_PROGRESS_POLICIES = new Set(["SKIP", "ALLOW"]);
 const CHUNK_SIZE = 50;
@@ -32,7 +48,7 @@ const buildStudentWhere = ({ collegeId, departmentId, year, studentIds, batchId,
   ...(year ? { expectedPassoutYear: year, expectedPassoutMonth: EXPECTED_PASSOUT_MONTH } : {}),
   ...(status ? { studentStatus: status } : {}),
   ...(studentIds?.length ? { id: { in: uniqueIds(studentIds) } } : {}),
-  ...((batchId || batchIds.length) ? { OR: (batchIds.length ? batchIds : [batchId]).flatMap((id) => [{ batchIds: { in: [id] } }, { batchId: id }]) } : {}),
+  ...((batchId || batchIds.length) ? { OR: uniqueIds([...(Array.isArray(batchIds) ? batchIds : []), batchId]).flatMap((id) => [{ batchIds: { in: [id] } }, { batchId: id }]) } : {}),
 });
 
 const getBatchIds = (student) => uniqueIds([
@@ -130,16 +146,6 @@ const previewPassout = async ({ db, collegeId, departmentId, passoutYear, studen
   };
 };
 
-const revokeStudentAccess = async (db, studentId) => {
-  await bumpPrincipalTokenVersion(db, "student", studentId);
-  const activeTokens = await db.studentRefreshToken.findMany({ where: { userId: studentId, revokedAt: null } });
-  if (activeTokens.length) {
-    await db.studentRefreshToken.updateMany({ where: { userId: studentId, revokedAt: null }, data: { revokedAt: new Date(), revokedReason: "PASSOUT" } });
-    await Promise.all(activeTokens.map((record) => invalidateRefreshTokenRecord("student", record)));
-  }
-  await invalidatePrincipalAuthCache("student", studentId);
-};
-
 const archiveBatchIfSafe = async ({ db, batchId, collegeId, actorId, now }) => {
   const batch = await db.batch.findFirst({ where: { id: batchId, collegeId } });
   if (!batch || batch.status === "ARCHIVED" || batch.isArchived === true) return { archived: false, reason: "missing_or_already_archived" };
@@ -158,14 +164,24 @@ const archiveBatchIfSafe = async ({ db, batchId, collegeId, actorId, now }) => {
   });
   if (activeStudents > 0) return { archived: false, reason: "active_students_remain", activeStudents };
 
-  await db.batch.update({ where: { id: batchId, collegeId }, data: { status: "ARCHIVED", isArchived: true, isActive: false, archivedAt: now, archivedBy: actorId, archivedByAdminId: actorId } });
-  await db.testBatch.updateMany({ where: { batchId, collegeId, isArchived: { not: true } }, data: { isArchived: true, archivedAt: now, archivedByAdminId: actorId } }).catch(() => null);
+  // Archive the batch and its test assignments together. Errors are NOT swallowed
+  // here: a half-archived batch (batch flipped, test assignments not) is exactly
+  // the kind of silent inconsistency that must surface to the caller.
+  await runInTransaction(db, async (tx) => {
+    await tx.batch.update({ where: { id: batchId, collegeId }, data: { status: "ARCHIVED", isArchived: true, isActive: false, archivedAt: now, archivedBy: actorId, archivedByAdminId: actorId } });
+    await tx.testBatch.updateMany({ where: { batchId, collegeId, isArchived: { not: true } }, data: { isArchived: true, archivedAt: now, archivedByAdminId: actorId } });
+  });
   return { archived: true, batchId };
 };
 
 const processPassoutJob = async (jobId) => {
   const m = await models.init();
   const db = m.dbClient;
+  // The Redis lock only serialises concurrent runs of the SAME job across
+  // replicas; it is not the correctness guarantee. Each student promotion is
+  // guarded and idempotent (and the processor skips ids already recorded), so a
+  // lock timeout returning the current job, or a later recovery re-queue, can
+  // never double-promote.
   return withRedisLock({
     lockKey: `lock:passout-job:${jobId}`,
     ttlMs: 120_000,
@@ -208,26 +224,26 @@ const processPassoutJob = async (jobId) => {
               continue;
             }
             const now = new Date();
-            const updated = await db.student.update({
-              where: { id: studentId, collegeId: job.collegeId, studentStatus: STUDENT_STATUS.ACTIVE, expectedPassoutYear: job.passoutYear, expectedPassoutMonth: EXPECTED_PASSOUT_MONTH },
-              data: {
-                studentStatus: STUDENT_STATUS.PASSOUT,
-                lifecycleStatus: "ALUMNI",
-                isActive: false,
-                disabledReason: "PASSOUT",
-                disabledAt: now,
-                archivedAt: now,
-                archivedBy: job.initiatedBy,
-                archivedByAdminId: job.initiatedBy,
-                passoutYear: job.passoutYear,
-              },
+            // Delegate to the single authoritative promotion primitive so this
+            // scoped job and the annual college-wide promotion can never diverge.
+            // It is idempotent (guarded on studentStatus === ACTIVE), sets the
+            // passout year, snapshots the student, tags submissions and revokes
+            // sessions.
+            const promotion = await promoteStudentToPassout({
+              db,
+              studentId,
+              collegeId: job.collegeId,
+              passoutYear: job.passoutYear,
+              passoutCohortId: null,
+              actorId: job.initiatedBy,
+              actorType: "ADMIN",
+              now,
             });
-            if (!updated) {
+            if (!promotion.ok) {
               skippedStudentIds.push(studentId);
               skips.push({ studentId, reason: "ALREADY_PROCESSED_OR_CHANGED" });
               continue;
             }
-            await revokeStudentAccess(db, studentId);
             successStudentIds.push(studentId);
           } catch (error) {
             failedStudentIds.push(studentId);
@@ -247,12 +263,21 @@ const processPassoutJob = async (jobId) => {
 
       const affectedBatchIds = uniqueIds(candidates.flatMap(getBatchIds));
       const archivedBatches = [];
+      const archiveErrors = [];
       for (const batchId of affectedBatchIds) {
-        const outcome = await archiveBatchIfSafe({ db, batchId, collegeId: job.collegeId, actorId: job.initiatedBy, now: new Date() });
-        if (outcome.archived) archivedBatches.push(batchId);
+        try {
+          const outcome = await archiveBatchIfSafe({ db, batchId, collegeId: job.collegeId, actorId: job.initiatedBy, now: new Date() });
+          if (outcome.archived) archivedBatches.push(batchId);
+        } catch (error) {
+          // A batch that stayed active must not be lost: surface it on the job so
+          // an operator can see exactly which batches need attention.
+          archiveErrors.push({ batchId, message: error?.message || "Batch archival failed" });
+        }
       }
 
-      const finalStatus = failures.length === 0 ? JOB_STATUS.COMPLETED : (successStudentIds.length ? JOB_STATUS.COMPLETED_WITH_ERRORS : JOB_STATUS.FAILED);
+      const finalStatus = (failures.length === 0 && archiveErrors.length === 0)
+        ? JOB_STATUS.COMPLETED
+        : (successStudentIds.length ? JOB_STATUS.COMPLETED_WITH_ERRORS : JOB_STATUS.FAILED);
       const completed = await db.passoutJob.update({ where: { id: jobId }, data: {
         status: finalStatus,
         completedAt: new Date(),
@@ -263,9 +288,10 @@ const processPassoutJob = async (jobId) => {
         failures,
         affectedBatchIds,
         archivedBatchIds: archivedBatches,
+        archiveErrors,
         progress: { processed: total, total, percent: 100 },
       } });
-      await createAuditLog({ action: "PASSOUT_JOB_COMPLETED", targetType: "PASSOUT_JOB", targetId: jobId, collegeId: job.collegeId, adminId: job.initiatedBy, afterState: { status: finalStatus, passoutYear: job.passoutYear, promoted: successStudentIds.length, skipped: skippedStudentIds.length, failed: failedStudentIds.length, archivedBatches: archivedBatches.length } });
+      await createAuditLog({ action: "PASSOUT_JOB_COMPLETED", targetType: "PASSOUT_JOB", targetId: jobId, collegeId: job.collegeId, adminId: job.initiatedBy, afterState: { status: finalStatus, passoutYear: job.passoutYear, promoted: successStudentIds.length, skipped: skippedStudentIds.length, failed: failedStudentIds.length, archivedBatches: archivedBatches.length, archiveErrors: archiveErrors.length } });
       return completed;
     },
   });
@@ -303,8 +329,81 @@ const createPassoutJob = async ({ db, collegeId, departmentId, passoutYear: rawY
     retryOf: retryOf || null,
   } });
   await createAuditLog({ action: "PASSOUT_JOB_CREATED", targetType: "PASSOUT_JOB", targetId: job.id, collegeId, adminId: initiatedBy, afterState: { passoutYear, scopeType, selectedStudentCount: normalizedStudentIds.length, selectedBatchCount: normalizedBatchIds.length, automatic: Boolean(automatic) } });
-  if (!automatic) setImmediate(() => processPassoutJob(job.id).catch(() => null));
+  if (!automatic) schedulePassoutJob(job.id);
   return { job, reused: false };
+};
+
+/**
+ * Approve an `AWAITING_APPROVAL` job created by the scheduler (when
+ * `env.passout.approvalRequired` is on). Until this existed the job sat in
+ * AWAITING_APPROVAL forever with no way to run it — a dead end.
+ */
+const approvePassoutJob = async ({ db, jobId, collegeId, actorId, reason = null }) => {
+  const job = await db.passoutJob.findFirst({ where: { id: jobId, collegeId } });
+  if (!job) throw new ApiError(404, "Passout job not found");
+  if (job.status !== JOB_STATUS.AWAITING_APPROVAL) {
+    throw new ApiError(409, "Only a job awaiting approval can be approved", { status: job.status }, "PASSOUT_JOB_NOT_AWAITING_APPROVAL");
+  }
+
+  const approved = await db.passoutJob.update({ where: { id: jobId }, data: {
+    status: JOB_STATUS.QUEUED,
+    policy: { ...(job.policy || {}), approvalRequired: false },
+    approvedBy: actorId,
+    approvedAt: new Date(),
+    approvalReason: reason ? String(reason).trim().slice(0, 500) : null,
+  } });
+  await createAuditLog({ action: "PASSOUT_JOB_APPROVED", targetType: "PASSOUT_JOB", targetId: jobId, collegeId, adminId: actorId, afterState: { status: JOB_STATUS.QUEUED, passoutYear: job.passoutYear } });
+  schedulePassoutJob(jobId);
+  return approved;
+};
+
+/**
+ * Reject an `AWAITING_APPROVAL` job. It becomes terminal (REJECTED) and is not
+ * processed; a later eligibility sweep may create a fresh job.
+ */
+const rejectPassoutJob = async ({ db, jobId, collegeId, actorId, reason = null }) => {
+  const job = await db.passoutJob.findFirst({ where: { id: jobId, collegeId } });
+  if (!job) throw new ApiError(404, "Passout job not found");
+  if (job.status !== JOB_STATUS.AWAITING_APPROVAL) {
+    throw new ApiError(409, "Only a job awaiting approval can be rejected", { status: job.status }, "PASSOUT_JOB_NOT_AWAITING_APPROVAL");
+  }
+
+  const rejected = await db.passoutJob.update({ where: { id: jobId }, data: {
+    status: JOB_STATUS.REJECTED,
+    rejectedBy: actorId,
+    rejectedAt: new Date(),
+    rejectionReason: reason ? String(reason).trim().slice(0, 500) : null,
+  } });
+  await createAuditLog({ action: "PASSOUT_JOB_REJECTED", targetType: "PASSOUT_JOB", targetId: jobId, collegeId, adminId: actorId, afterState: { status: JOB_STATUS.REJECTED, passoutYear: job.passoutYear } });
+  return rejected;
+};
+
+/**
+ * Re-queue jobs left in PROCESSING past `staleMs` (worker crash / deploy
+ * mid-run). Resumption is safe because the processor skips students already in
+ * successStudentIds/skippedStudentIds, so it can never double-promote.
+ */
+const recoverStuckPassoutJobs = async ({ db, now = new Date(), staleMs = STUCK_JOB_TIMEOUT_MS, limit = 20 } = {}) => {
+  const threshold = new Date(now.getTime() - Math.max(0, Number(staleMs) || 0));
+  const stuck = await db.passoutJob.findMany({
+    where: { status: JOB_STATUS.PROCESSING, startedAt: { lt: threshold } },
+    orderBy: { startedAt: "asc" },
+    take: limit,
+  });
+
+  const recovered = [];
+  for (const job of stuck) {
+    try {
+      await db.passoutJob.update({ where: { id: job.id }, data: { status: JOB_STATUS.QUEUED, startedAt: null, recoveredAt: now } });
+      await createAuditLog({ action: "PASSOUT_JOB_RECOVERED", targetType: "PASSOUT_JOB", targetId: job.id, collegeId: job.collegeId, adminId: null, afterState: { previousStartedAt: job.startedAt || null } });
+      schedulePassoutJob(job.id);
+      recovered.push(job.id);
+    } catch (error) {
+      logJobDispatchFailure(job.id, error);
+    }
+  }
+
+  return { scanned: stuck.length, recovered };
 };
 
 const retryPassoutJob = async ({ db, jobId, collegeId, initiatedBy }) => {
@@ -316,6 +415,7 @@ const retryPassoutJob = async ({ db, jobId, collegeId, initiatedBy }) => {
 
 module.exports = {
   JOB_STATUS,
+  STUCK_JOB_TIMEOUT_MS,
   buildStudentWhere,
   buildIdempotencyKey,
   getStudentDependencies,
@@ -324,5 +424,8 @@ module.exports = {
   createPassoutJob,
   processPassoutJob,
   retryPassoutJob,
+  approvePassoutJob,
+  rejectPassoutJob,
+  recoverStuckPassoutJobs,
   archiveBatchIfSafe,
 };

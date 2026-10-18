@@ -11,6 +11,8 @@ const {
   buildStudentLifecycleWhere,
   buildCurrentReportWhere,
   buildPassoutReportWhere,
+  buildBatchMembershipWhere,
+  appendLifecycleFilters,
   buildReportScopeMetadata,
   resolveStudentAcademicStatus,
 } = require("../../services/report-scope.service");
@@ -67,7 +69,48 @@ describe("Canonical Student Status and Academic Status Contract", () => {
         studentStatus: STUDENT_STATUS.ACTIVE,
         collegeId: "col1",
         departmentId: "dept1",
-        batchId: "b1",
+        AND: [{ OR: [{ batchId: "b1" }, { batchIds: { in: ["b1"] } }] }],
+      });
+    });
+
+    it("batch membership matches the scalar batchId or the batchIds array", () => {
+      // D-17: filtering on `batchId` alone over-restricted students whose
+      // membership is only recorded in the `batchIds` array.
+      expect(buildCurrentReportWhere({ batchId: "b1" })).toEqual({
+        studentStatus: STUDENT_STATUS.ACTIVE,
+        AND: [{ OR: [{ batchId: "b1" }, { batchIds: { in: ["b1"] } }] }],
+      });
+      expect(buildPassoutReportWhere({ passoutYear: 2026, batchId: "b1" })).toEqual({
+        studentStatus: STUDENT_STATUS.PASSOUT,
+        passoutYear: 2026,
+        AND: [{ OR: [{ batchId: "b1" }, { batchIds: { in: ["b1"] } }] }],
+      });
+      // No batch -> no membership clause, so an unfiltered report stays whole.
+      expect(buildCurrentReportWhere({ collegeId: "col1" })).toEqual({
+        studentStatus: STUDENT_STATUS.ACTIVE,
+        collegeId: "col1",
+      });
+    });
+
+    it("buildBatchMembershipWhere is empty without a batch and unions both fields otherwise", () => {
+      expect(buildBatchMembershipWhere("")).toEqual({});
+      expect(buildBatchMembershipWhere(null)).toEqual({});
+      expect(buildBatchMembershipWhere("all")).toEqual({});
+      expect(buildBatchMembershipWhere("b1")).toEqual({
+        OR: [{ batchId: "b1" }, { batchIds: { in: ["b1"] } }],
+      });
+    });
+
+    it("appendLifecycleFilters merges the batch membership AND with an existing AND", () => {
+      const base = { collegeId: "col1", AND: [{ OR: [{ fullName: { contains: "a", mode: "insensitive" } }] }] };
+      const merged = appendLifecycleFilters(base, { batchId: "b1" });
+      expect(merged).toEqual({
+        collegeId: "col1",
+        studentStatus: STUDENT_STATUS.ACTIVE,
+        AND: [
+          { OR: [{ fullName: { contains: "a", mode: "insensitive" } }] },
+          { OR: [{ batchId: "b1" }, { batchIds: { in: ["b1"] } }] },
+        ],
       });
     });
 

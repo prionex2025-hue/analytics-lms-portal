@@ -6,6 +6,11 @@ jest.mock("../../utils/score", () => ({
   getSubmissionScorePercent: jest.fn(() => 80),
 }));
 
+jest.mock("../../services/report-scope.service", () => ({
+  REPORTABLE_SUBMISSION_STATUSES: ["SUBMITTED"],
+  buildStudentLifecycleWhere: jest.fn(() => ({ studentStatus: "ACTIVE" })),
+}));
+
 const { getDb } = require("../../utils/db");
 const { getSuperAdminDashboard } = require("../../controllers/SuperAdmin/dashboard.controller");
 

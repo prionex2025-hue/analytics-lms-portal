@@ -8,6 +8,7 @@ const { ApiError } = require("../utils/http");
 const { revokeAllRefreshTokensForOwner } = require("./refresh-token-session.service");
 const { getClientIp } = require("../utils/client-ip");
 const { bumpPrincipalTokenVersion } = require("./auth-revocation.service");
+const { canStudentAuthenticate } = require("./student-lifecycle.service");
 const { consumeRateLimit } = require("../middleware/rate-limit");
 const { logger } = require("../utils/logger");
 
@@ -371,6 +372,24 @@ const loadPrincipalFromResetRecord = async (db, scope, record) => {
   return null;
 };
 
+/**
+ * A principal may only request/complete a password reset when it can still
+ * authenticate. Student principals (the canonical `student` model and the legacy
+ * `user` student model) are gated on the authoritative lifecycle status
+ * (studentStatus/lifecycleStatus + isActive), so a PASSOUT student cannot reset
+ * their way back into the portal. Admin/super-admin keep the isActive gate.
+ */
+const isPrincipalAuthorized = (principalContext = {}) => {
+  const principal = principalContext.principal;
+  if (!principal?.id) {
+    return false;
+  }
+  if (principalContext.modelName === "student" || principalContext.refreshScope === "student") {
+    return canStudentAuthenticate(principal);
+  }
+  return principal.isActive !== false;
+};
+
 const createResetRecord = async ({ db, scope, principalContext, token, req }) => {
   const now = new Date();
   const expiresAt = new Date(now.getTime() + env.passwordReset.tokenTtlMinutes * 60 * 1000);
@@ -455,7 +474,7 @@ const requestPasswordReset = async ({ scope, identifier, portal = null, req, db:
   const startedAt = Date.now();
   const db = providedDb || (await models.init()).dbClient;
   const principalContext = await findPrincipal(db, scope, identifier);
-  if (!principalContext?.principal?.id || principalContext.principal.isActive === false) {
+  if (!isPrincipalAuthorized(principalContext)) {
     await padResponseTime(startedAt);
     return { message: GENERIC_RESET_MESSAGE };
   }
@@ -543,7 +562,7 @@ const resetPasswordWithToken = async ({ scope, token, password, db: providedDb =
     !principalContext?.principal?.id ||
     String(principalContext.principal.id) !== String(record.principalId) ||
     principalContext.modelName !== record.principalModel ||
-    principalContext.principal.isActive === false
+    !isPrincipalAuthorized(principalContext)
   ) {
     throw new ApiError(400, "Invalid or expired password reset token", null, "INVALID_PASSWORD_RESET_TOKEN");
   }

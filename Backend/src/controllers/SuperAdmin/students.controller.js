@@ -304,7 +304,9 @@ const enqueueSuperStudentImportJob = async (payload) => {
   }
 
   try {
-    await superStudentImportQueue.add("import", payload, { attempts: 3, backoff: { type: "exponential", delay: 3000 }, removeOnComplete: true, removeOnFail: false });
+    // See admin-student.service: the job body handles its own failures, so a
+    // BullMQ retry policy would never fire (dead config). Keep it out.
+    await superStudentImportQueue.add("import", payload, { removeOnComplete: true, removeOnFail: false });
   } catch (_error) {
     setTimeout(() => {
       processBulkImportJob(payload);

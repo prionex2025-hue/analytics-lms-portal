@@ -791,6 +791,32 @@ export const adminApi = {
   downloadReport: (reportJobId) => adminApiBlobRequest(`/admin/reports/${reportJobId}/download`),
   regenerateReportLink: (reportJobId) => adminApiRequest(`/admin/reports/jobs/${reportJobId}/regenerate-link`, { method: "POST", body: JSON.stringify({}) }),
   reviewReportAnomaly: (body) => adminApiRequest("/admin/reports/anomalies/review", { method: "POST", body: JSON.stringify(body) }),
+  // Passout Reports Library: the same reporting engine, bound server-side to the
+  // PASSOUT workspace via a dedicated route mount. This is what guarantees a
+  // Library request can never accidentally return ACTIVE students, and a Current
+  // Reports request can never return passout students, regardless of query
+  // parameters the client sends.
+  passoutReports: {
+    generateReport: (body) => adminApiRequest("/admin/passout-reports/generate", { method: "POST", body: JSON.stringify(body) }),
+    exportReport: (body) => adminApiRequest("/admin/passout-reports/export", { method: "POST", body: JSON.stringify(body) }),
+    getReportSummary: (params = "") => adminApiRequest(`/admin/passout-reports/summary${params}`),
+    getReportCharts: (params = "") => adminApiRequest(`/admin/passout-reports/charts${params}`),
+    getReportTable: (params = "") => adminApiRequest(`/admin/passout-reports/table${params}`),
+    getReportTests: (params = "") => adminApiRequest(`/admin/passout-reports/tests${params}`),
+    getReportItemAnalysis: (params = "") => adminApiRequest(`/admin/passout-reports/item-analysis${params}`),
+    getReportIntegrity: (params = "") => adminApiRequest(`/admin/passout-reports/integrity${params}`),
+    getReportTrends: (params = "") => adminApiRequest(`/admin/passout-reports/trends${params}`),
+    getReportAtRisk: (params = "") => adminApiRequest(`/admin/passout-reports/at-risk${params}`),
+    exportReportCsv: (params = "") => adminApiBlobRequest(`/admin/passout-reports/export.csv${params}`),
+    exportReportXlsx: (params = "") => adminApiBlobRequest(`/admin/passout-reports/export.xlsx${params}`),
+    getReportStudentDetail: (studentId, params = "") => adminApiRequest(`/admin/passout-reports/student/${studentId}${params}`),
+    getReportAnalytics: (params = "") => adminApiRequest(`/admin/passout-reports/analytics${params}`),
+    getReportJobs: () => adminApiRequest("/admin/passout-reports"),
+    getReportJobStatus: (reportJobId) => adminApiRequest(`/admin/passout-reports/jobs/${reportJobId}/status`),
+    downloadReport: (reportJobId) => adminApiBlobRequest(`/admin/passout-reports/${reportJobId}/download`),
+    regenerateReportLink: (reportJobId) => adminApiRequest(`/admin/passout-reports/jobs/${reportJobId}/regenerate-link`, { method: "POST", body: JSON.stringify({}) }),
+    reviewReportAnomaly: (body) => adminApiRequest("/admin/passout-reports/anomalies/review", { method: "POST", body: JSON.stringify(body) }),
+  },
   getSettings: () => adminApiRequest("/admin/settings"),
   updateSettings: (body) => adminApiRequest("/admin/settings", { method: "PATCH", body: JSON.stringify(body) }),
   changePassword: (body) => adminApiRequest("/admin/settings/password", { method: "PATCH", body: JSON.stringify(body) }),
@@ -896,9 +922,9 @@ export const superAdminApi = {
   getPassoutEligible: (params = "") => superAdminApiRequest(`/super-admin/passout/eligible${params}`),
   previewPassout: (body) => superAdminApiRequest("/super-admin/passout/preview", { method: "POST", body: JSON.stringify(body) }),
   promotePassout: (body) => superAdminApiRequest("/super-admin/passout/promote", { method: "POST", body: JSON.stringify(body) }),
-  getPassoutJob: (jobId) => superAdminApiRequest(`/super-admin/passout/jobs/${jobId}`),
+  getPassoutJob: (jobId, params = "") => superAdminApiRequest(`/super-admin/passout/jobs/${jobId}${params}`),
   getPassoutHistory: (params = "") => superAdminApiRequest(`/super-admin/passout/history${params}`),
-  retryPassoutJob: (jobId) => superAdminApiRequest(`/super-admin/passout/jobs/${jobId}/retry`, { method: "POST", body: JSON.stringify({}) }),
+  retryPassoutJob: (jobId, params = "") => superAdminApiRequest(`/super-admin/passout/jobs/${jobId}/retry${params}`, { method: "POST", body: JSON.stringify({}) }),
   getArchivedStudents: (params = "") => superAdminApiRequest(`/super-admin/passout/archives/students${params}`),
   getArchivedBatches: (params = "") => superAdminApiRequest(`/super-admin/passout/archives/batches${params}`),
 
@@ -915,6 +941,23 @@ export const superAdminApi = {
   reviewReportAnomaly: (body) => superAdminApiRequest("/super-admin/reports/anomalies/review", { method: "POST", body: JSON.stringify(body) }),
   downloadReport: (reportJobId) => superAdminApiBlobRequest(`/super-admin/reports/${reportJobId}/download`),
   regenerateReportLink: (reportJobId) => superAdminApiRequest(`/super-admin/reports/jobs/${reportJobId}/regenerate-link`, { method: "POST", body: JSON.stringify({}) }),
+  // Passout Reports Library: identical engine bound server-side to the PASSOUT
+  // workspace. See adminApi.passoutReports for the rationale.
+  passoutReports: {
+    getReportAnalytics: (params = "") => superAdminApiRequest(`/super-admin/passout-reports/analytics${params}`),
+    getReportTests: (params = "") => superAdminApiRequest(`/super-admin/passout-reports/tests${params}`),
+    getReportTable: (params = "") => superAdminApiRequest(`/super-admin/passout-reports/table${params}`),
+    getReportItemAnalysis: (params = "") => superAdminApiRequest(`/super-admin/passout-reports/item-analysis${params}`),
+    getReportIntegrity: (params = "") => superAdminApiRequest(`/super-admin/passout-reports/integrity${params}`),
+    getReportAtRisk: (params = "") => superAdminApiRequest(`/super-admin/passout-reports/at-risk${params}`),
+    generateReport: (body) => superAdminApiRequest("/super-admin/passout-reports/generate", { method: "POST", body: JSON.stringify(body) }),
+    getReportJobStatus: (reportJobId) => superAdminApiRequest(`/super-admin/passout-reports/jobs/${reportJobId}/status`),
+    exportReportCsv: (params = "") => superAdminApiBlobRequest(`/super-admin/passout-reports/export.csv${params}`),
+    exportReportXlsx: (params = "") => superAdminApiBlobRequest(`/super-admin/passout-reports/export.xlsx${params}`),
+    reviewReportAnomaly: (body) => superAdminApiRequest("/super-admin/passout-reports/anomalies/review", { method: "POST", body: JSON.stringify(body) }),
+    downloadReport: (reportJobId) => superAdminApiBlobRequest(`/super-admin/passout-reports/${reportJobId}/download`),
+    regenerateReportLink: (reportJobId) => superAdminApiRequest(`/super-admin/passout-reports/jobs/${reportJobId}/regenerate-link`, { method: "POST", body: JSON.stringify({}) }),
+  },
   getEscalatedAnomalies: (params = "") => superAdminApiRequest(`/super-admin/reports/anomalies/escalations${params}`),
   getAnalytics: () => superAdminApiRequest("/super-admin/analytics"),
   getSettings: () => superAdminApiRequest("/super-admin/settings"),

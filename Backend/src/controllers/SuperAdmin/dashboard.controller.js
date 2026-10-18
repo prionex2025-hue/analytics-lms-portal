@@ -1,13 +1,23 @@
 const { getDb } = require("../../utils/db");
 const { asyncHandler } = require("../../utils/http");
 const { getSubmissionScorePercent } = require("../../utils/score");
-const { REPORTABLE_SUBMISSION_STATUSES } = require("../../services/report-scope.service");
+const { REPORTABLE_SUBMISSION_STATUSES, buildStudentLifecycleWhere } = require("../../services/report-scope.service");
+
+// The platform dashboard reflects the *current* student population; passout
+// records belong to the Library workspace and must not inflate live counts or
+// charts (D-07). Nested `include` relations cannot be lifecycle-filtered, so
+// fetched rows are also dropped after the lookup.
+const isCurrentStudentSubmission = (row) => {
+  const status = String(row?.user?.studentStatus || row?.user?.lifecycleStatus || "").trim().toUpperCase();
+  return status !== "PASSOUT";
+};
 
 const getSuperAdminDashboard = asyncHandler(async (_req, res) => {
   const db = await getDb();
   const now = new Date();
   const activeWindowStart = new Date(now.getTime() - 24 * 60 * 60 * 1000);
   const chartWindowStart = new Date(now.getTime() - 13 * 24 * 60 * 60 * 1000);
+  const currentStudentWhere = buildStudentLifecycleWhere({});
 
   const [
     totalColleges,
@@ -20,7 +30,7 @@ const getSuperAdminDashboard = asyncHandler(async (_req, res) => {
   ] = await Promise.all([
     db.college.count({ where: { isActive: true } }),
     db.admin.count({ where: { isActive: true } }),
-    db.student.count({ where: { isActive: true } }),
+    db.student.count({ where: { ...currentStudentWhere, isActive: true } }),
     db.test.count(),
     db.testSession.findMany({
       where: {
@@ -35,12 +45,14 @@ const getSuperAdminDashboard = asyncHandler(async (_req, res) => {
     db.submission.findMany({
       where: {
         status: { in: REPORTABLE_SUBMISSION_STATUSES },
+        user: currentStudentWhere,
         submittedAt: { gte: new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000) },
       },
       select: {
         submittedAt: true,
         score: true,
         collegeId: true,
+        user: { select: { studentStatus: true } },
         test: { select: { totalMarks: true } },
       },
       orderBy: { submittedAt: "asc" },
@@ -52,7 +64,7 @@ const getSuperAdminDashboard = asyncHandler(async (_req, res) => {
         name: true,
         submissions: {
           where: { status: { in: REPORTABLE_SUBMISSION_STATUSES } },
-          select: { score: true, test: { select: { totalMarks: true } } },
+          select: { score: true, user: { select: { studentStatus: true } }, test: { select: { totalMarks: true } } },
         },
       },
       take: 20,
@@ -83,6 +95,7 @@ const getSuperAdminDashboard = asyncHandler(async (_req, res) => {
   });
 
   submissions.forEach((item) => {
+    if (!isCurrentStudentSubmission(item)) return;
     if (!item.submittedAt) return;
     const key = item.submittedAt.toISOString().slice(0, 10);
     if (participationMap.has(key)) {
@@ -97,9 +110,10 @@ const getSuperAdminDashboard = asyncHandler(async (_req, res) => {
   ).size;
 
   const collegeWisePerformance = collegePerformance.map((college) => {
-    const participantCount = college.submissions.length;
+    const currentSubmissions = college.submissions.filter(isCurrentStudentSubmission);
+    const participantCount = currentSubmissions.length;
     const avgScore = participantCount > 0
-      ? college.submissions.reduce((sum, row) => sum + getSubmissionScorePercent(row), 0) / participantCount
+      ? currentSubmissions.reduce((sum, row) => sum + getSubmissionScorePercent(row), 0) / participantCount
       : 0;
 
     return {

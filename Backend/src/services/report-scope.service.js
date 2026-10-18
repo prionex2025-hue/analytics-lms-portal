@@ -83,6 +83,37 @@ const buildAcademicStatusWhere = (academicStatus) => {
   };
 };
 
+/**
+ * Batch membership predicate (D-17).
+ *
+ * A student can belong to a batch through the scalar `batchId` (primary /
+ * legacy field) *or* through the `batchIds` array (a student may be in several
+ * batches). Filtering on `batchId` alone silently over-restricts every student
+ * whose membership is only recorded in the array, so every batch filter must
+ * match BOTH representations.
+ */
+const buildBatchMembershipWhere = (batchId) => {
+  const bId = normalizeOptionalId(batchId);
+  if (!bId) return {};
+  return {
+    OR: [
+      { batchId: bId },
+      { batchIds: { in: [bId] } },
+    ],
+  };
+};
+
+// Nest the membership predicate under `AND` so a caller's own top-level `OR`
+// (used by many report handlers to add the trusted batch scope) can never
+// clobber it.
+const applyBatchMembership = (where, filters = {}) => {
+  const membership = buildBatchMembershipWhere(filters.batchId);
+  if (membership.OR) {
+    where.AND = [membership];
+  }
+  return where;
+};
+
 const buildCurrentReportWhere = (filters = {}) => {
   const where = {
     studentStatus: STUDENT_STATUS.ACTIVE,
@@ -90,9 +121,7 @@ const buildCurrentReportWhere = (filters = {}) => {
   if (filters.collegeId) where.collegeId = filters.collegeId;
   const deptId = normalizeOptionalId(filters.departmentId);
   if (deptId) where.departmentId = deptId;
-  const bId = normalizeOptionalId(filters.batchId);
-  if (bId) where.batchId = bId;
-  return where;
+  return applyBatchMembership(where, filters);
 };
 
 const buildPassoutReportWhere = (filters = {}) => {
@@ -106,9 +135,7 @@ const buildPassoutReportWhere = (filters = {}) => {
   if (filters.collegeId) where.collegeId = filters.collegeId;
   const deptId = normalizeOptionalId(filters.departmentId);
   if (deptId) where.departmentId = deptId;
-  const bId = normalizeOptionalId(filters.batchId);
-  if (bId) where.batchId = bId;
-  return where;
+  return applyBatchMembership(where, filters);
 };
 
 const buildStudentLifecycleWhere = (filters = {}) => {
@@ -133,9 +160,48 @@ const buildStudentLifecycleWhere = (filters = {}) => {
   return buildCurrentReportWhere(filters);
 };
 
-const appendLifecycleFilters = (where = {}, filters = {}) => ({
-  ...where,
-  ...buildStudentLifecycleWhere(filters),
+const appendLifecycleFilters = (where = {}, filters = {}) => {
+  const lifecycle = buildStudentLifecycleWhere(filters);
+  const merged = { ...where, ...lifecycle };
+  // The lifecycle builder expresses batch membership as an `AND` clause; merge
+  // it with any `AND` the base where already carries (e.g. a student-search
+  // filter) instead of letting the spread overwrite it.
+  if (where.AND) {
+    const baseAnd = Array.isArray(where.AND) ? where.AND : [where.AND];
+    const lifecycleAnd = lifecycle.AND
+      ? (Array.isArray(lifecycle.AND) ? lifecycle.AND : [lifecycle.AND])
+      : [];
+    merged.AND = [...baseAnd, ...lifecycleAnd];
+  }
+  return merged;
+};
+
+/**
+ * Resolve the effective report scope from the request.
+ *
+ * The trusted workspace is set server-side by the report-workspace route
+ * middleware (never from a client-supplied query param). When present it wins,
+ * so a Current Reports request can never be turned into a passout request via
+ * `?studentScope=passout` / `?academicStatus=all`. Only when no trusted
+ * workspace is bound (legacy/unmounted paths) do we fall back to the query.
+ */
+const resolveRequestReportScope = (req = {}) => {
+  const workspace = String(req?.reportWorkspace || "").trim().toLowerCase();
+  if (workspace === ACADEMIC_STATUS.PASSOUT) return ACADEMIC_STATUS.PASSOUT;
+  if (workspace === ACADEMIC_STATUS.CURRENT) return ACADEMIC_STATUS.CURRENT;
+  return normalizeStudentScope(req?.query?.studentScope);
+};
+
+const resolveRequestAcademicStatus = (req = {}) => {
+  const workspace = String(req?.reportWorkspace || "").trim().toLowerCase();
+  if (workspace === ACADEMIC_STATUS.PASSOUT) return ACADEMIC_STATUS.PASSOUT;
+  if (workspace === ACADEMIC_STATUS.CURRENT) return ACADEMIC_STATUS.CURRENT;
+  return normalizeAcademicStatus(req?.query?.academicStatus);
+};
+
+const applyWorkspaceScope = (filters = {}, req = {}) => ({
+  ...filters,
+  studentScope: resolveRequestReportScope(req),
 });
 
 const buildReportScopeMetadata = (filters = {}) => {
@@ -189,8 +255,12 @@ module.exports = {
   buildCurrentReportWhere,
   buildPassoutReportWhere,
   buildAcademicStatusWhere,
+  buildBatchMembershipWhere,
   buildStudentLifecycleWhere,
   appendLifecycleFilters,
   buildReportScopeMetadata,
   resolveStudentAcademicStatus,
+  resolveRequestReportScope,
+  resolveRequestAcademicStatus,
+  applyWorkspaceScope,
 };

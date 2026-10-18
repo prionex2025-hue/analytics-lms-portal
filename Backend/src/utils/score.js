@@ -27,7 +27,12 @@ const getSubmissionScorePercent = (submission = {}) => {
     return clampPercent((score / totalMarks) * 100);
   }
 
-  return clampPercent(submission?.accuracy ?? score);
+  const accuracy = submission?.accuracy;
+  if (accuracy !== undefined && accuracy !== null && accuracy !== "") {
+    return clampPercent(accuracy);
+  }
+
+  return clampPercent(score);
 };
 
 module.exports = {

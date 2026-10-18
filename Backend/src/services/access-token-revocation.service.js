@@ -10,9 +10,12 @@ const { ApiError } = require("../utils/http");
 // Development/test may fall back to this process's memory. Production requires
 // Redis for shared revocation and fails closed with 503 if Redis is unavailable.
 // Rationale:
-//  - Account-level revocation (password reset/change, deactivation, admin
-//    force-logout) is enforced by the tokenVersion check against MongoDB in
-//    middleware/auth.js and does NOT depend on Redis.
+//  - Account-level revocation (password reset/change, deactivation, PASSOUT
+//    promotion, admin force-logout) is enforced by the tokenVersion check
+//    against MongoDB in middleware/auth.js and does NOT depend on Redis. Every
+//    such path must bump the principal's tokenVersion (see auth-revocation
+//    service) and revoke its refresh tokens; the per-request check alone is what
+//    makes the lockout stick.
 //  - Logout also revokes the refresh token in MongoDB, so a failed access-token
 //    revocation cannot extend the session.
 // Production intentionally accepts temporary unavailability rather than

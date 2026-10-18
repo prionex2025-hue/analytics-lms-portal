@@ -54,12 +54,10 @@ const YEAR_OPTIONS = ["1", "2", "3", "4"];
 
 // Tabs rendered from the main analytics payload (the others have their own endpoints).
 const ANALYTICS_MODES = new Set(["overview", "departments", "student"]);
-const STUDENT_SCOPE_OPTIONS = [
-  { value: "current", label: "Current" },
-  { value: "passout", label: "Passed Out" },
-  { value: "all", label: "All" },
-];
 
+// The Current Reports workspace only ever covers ACTIVE students. The Passout
+// Reports Library is a separate sidebar destination with its own workspace, so
+// there is no scope selector here that could switch into passout reporting.
 const NUMERIC_SORT_KEYS = new Set([
   "rank", "students", "submissions", "avgScore", "passRate", "participation",
   "testsTaken", "violations", "year", "scorePercent", "obtainedMarks", "timeTaken", "violationsCount",
@@ -141,7 +139,7 @@ export default function ReportsPage({ basePathOverride = null, showStudentDepart
   const testId = searchParams.get("test") || "all";
   const studentId = searchParams.get("student_id") || "";
   const rawStudentScope = searchParams.get("student_scope") || "current";
-  const studentScope = STUDENT_SCOPE_OPTIONS.some((item) => item.value === rawStudentScope) ? rawStudentScope : "current";
+  const studentScope = "current";
   const passoutYear = searchParams.get("passout_year") || "";
   const passoutCohortId = searchParams.get("passout_cohort") || "";
   const isTestDeepDive = Boolean(testId) && testId !== "all";
@@ -196,13 +194,6 @@ export default function ReportsPage({ basePathOverride = null, showStudentDepart
     queryKey: [`${queryKeyPrefix}-departments-v2`],
     queryFn: () => adminApi.getDepartments(),
     enabled: canViewReports && canReadDepartments && isCollegeScope,
-    staleTime: 120000,
-  });
-
-  const passoutCohortsQuery = useQuery({
-    queryKey: [`${queryKeyPrefix}-passout-cohorts-v1`],
-    queryFn: () => adminApi.getPassoutCohorts(),
-    enabled: canViewReports,
     staleTime: 120000,
   });
 
@@ -393,10 +384,6 @@ export default function ReportsPage({ basePathOverride = null, showStudentDepart
   const tests = testsQuery.data?.data || [];
   const batches = batchesQuery.data || [];
   const departments = Array.isArray(departmentsQuery.data) ? departmentsQuery.data : [];
-  const passoutCohortsData = passoutCohortsQuery.data?.data;
-  const passoutCohorts = Array.isArray(passoutCohortsData) ? passoutCohortsData : [];
-  const passoutYearOptions = [...new Set(passoutCohorts.map((cohort) => String(cohort.passoutYear || "")).filter(Boolean))];
-  const visiblePassoutCohorts = passoutCohorts.filter((cohort) => !passoutYear || String(cohort.passoutYear) === String(passoutYear));
   const reportJobs = Array.isArray(reportsJobsQuery.data?.data)
     ? reportsJobsQuery.data.data
     : Array.isArray(reportsJobsQuery.data)
@@ -542,11 +529,16 @@ export default function ReportsPage({ basePathOverride = null, showStudentDepart
     testsScopeLabel,
     selectedStudent?.name ? `Student: ${selectedStudent.name}` : null,
     studentYear ? `${studentYear} year` : null,
-    studentScope !== "current" ? STUDENT_SCOPE_OPTIONS.find((o) => o.value === studentScope)?.label : null,
   ].filter(Boolean);
   const reportScopeSummary = scopeParts.join(" · ");
 
   // ------------------------------------------------------------------ effects
+  useEffect(() => {
+    if (rawStudentScope === "passout") {
+      navigate(`${basePath}/passout-reports${location.search}`, { replace: true });
+    }
+  }, [rawStudentScope, basePath, navigate, location.search]);
+
   useEffect(() => {
     if (mode !== "student") setStudentSearch("");
   }, [mode]);
@@ -781,16 +773,6 @@ export default function ReportsPage({ basePathOverride = null, showStudentDepart
     setStudentYear(nextYear || "");
     updateParams({ student_id: "" });
   };
-  const handleStudentScopeChange = (nextScope) => {
-    updateParams({
-      student_scope: nextScope === "current" ? "" : nextScope,
-      passout_year: nextScope === "current" ? "" : passoutYear,
-      passout_cohort: nextScope === "current" ? "" : passoutCohortId,
-      student_id: "",
-    });
-  };
-  const handlePassoutYearChange = (nextYear) => updateParams({ passout_year: nextYear || "", passout_cohort: "", student_id: "" });
-  const handlePassoutCohortChange = (nextCohortId) => updateParams({ passout_cohort: nextCohortId || "", student_id: "" });
 
   const handleViolationClick = (studentName, events) => {
     setViolationDialog({ open: true, studentName: studentName || "Student", events: Array.isArray(events) ? events : [] });
@@ -1121,53 +1103,6 @@ export default function ReportsPage({ basePathOverride = null, showStudentDepart
               ))}
             </select>
           </label>
-
-          <label className="space-y-1 text-xs text-text-secondary">
-            <span>Student Scope</span>
-            <select
-              value={studentScope}
-              onChange={(event) => handleStudentScopeChange(event.target.value)}
-              className="ui-select w-full"
-            >
-              {STUDENT_SCOPE_OPTIONS.map((option) => (
-                <option key={option.value} value={option.value}>{option.label}</option>
-              ))}
-            </select>
-          </label>
-
-          {studentScope !== "current" ? (
-            <>
-              <label className="space-y-1 text-xs text-text-secondary">
-                <span>Passout Year</span>
-                <select
-                  value={passoutYear}
-                  onChange={(event) => handlePassoutYearChange(event.target.value)}
-                  className="ui-select w-full"
-                >
-                  <option value="">All passout years</option>
-                  {passoutYearOptions.map((year) => (
-                    <option key={year} value={year}>{year}</option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="space-y-1 text-xs text-text-secondary">
-                <span>Passout Cohort</span>
-                <select
-                  value={passoutCohortId}
-                  onChange={(event) => handlePassoutCohortChange(event.target.value)}
-                  className="ui-select w-full"
-                >
-                  <option value="">All cohorts</option>
-                  {visiblePassoutCohorts.map((cohort) => (
-                    <option key={cohort.id} value={cohort.id}>
-                      {cohort.academicLabel || cohort.passoutYear} ({cohort.totalStudents || 0})
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </>
-          ) : null}
 
           <label className="space-y-1 text-xs text-text-secondary">
             <span>Student Year</span>

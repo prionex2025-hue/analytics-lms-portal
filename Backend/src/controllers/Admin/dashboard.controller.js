@@ -3,7 +3,16 @@ const { asyncHandler } = require("../../utils/http");
 const { getSubmissionScorePercent } = require("../../utils/score");
 const { getScopedDepartmentId } = require("../../utils/admin-scope");
 const { buildTestScope } = require("../../services/admin-department-report.service");
-const { REPORTABLE_SUBMISSION_STATUSES } = require("../../services/report-scope.service");
+const { REPORTABLE_SUBMISSION_STATUSES, buildStudentLifecycleWhere } = require("../../services/report-scope.service");
+
+// The operational dashboard is the *current* view: it must never fold
+// passout/historical records into live counts or charts (D-07). Submissions are
+// fetched through relations that cannot be lifecycle-filtered inside a nested
+// `include`, so passout rows are dropped after the lookup as well.
+const isCurrentStudentSubmission = (submission) => {
+  const status = String(submission?.user?.studentStatus || submission?.user?.lifecycleStatus || "").trim().toUpperCase();
+  return status !== "PASSOUT";
+};
 
 const getAdminDashboard = asyncHandler(async (req, res) => {
   const m = await models.init();
@@ -13,6 +22,7 @@ const getAdminDashboard = asyncHandler(async (req, res) => {
 
   const scopedDepartmentId = getScopedDepartmentId(req, { requiredForDepartmentAdmin: false });
   const departmentWhere = scopedDepartmentId ? { departmentId: scopedDepartmentId } : {};
+  const currentStudentWhere = buildStudentLifecycleWhere({});
   const testWhere = scopedDepartmentId
     ? { collegeId, id: { in: (await buildTestScope({ db, collegeId, departmentId: scopedDepartmentId, batchIds: [], testId: null })).map((test) => test.id) } }
     : { collegeId };
@@ -26,7 +36,7 @@ const getAdminDashboard = asyncHandler(async (req, res) => {
     recentActivity,
     tests,
   ] = await Promise.all([
-    db.student.count({ where: { collegeId, isActive: true, ...departmentWhere } }),
+    db.student.count({ where: { collegeId, ...currentStudentWhere, ...departmentWhere, isActive: true } }),
     db.test.count({ where: testWhere }),
     db.test.count({
       where: {
@@ -46,7 +56,10 @@ const getAdminDashboard = asyncHandler(async (req, res) => {
       where: {
         collegeId,
         status: { in: REPORTABLE_SUBMISSION_STATUSES },
-        ...(scopedDepartmentId ? { user: { departmentId: scopedDepartmentId } } : {}),
+        user: {
+          ...currentStudentWhere,
+          ...(scopedDepartmentId ? { departmentId: scopedDepartmentId } : {}),
+        },
       },
       include: {
         user: {
@@ -88,6 +101,7 @@ const getAdminDashboard = asyncHandler(async (req, res) => {
             id: true,
             score: true,
             submittedAt: true,
+            user: { select: { studentStatus: true } },
           },
         },
       },
@@ -106,6 +120,7 @@ const getAdminDashboard = asyncHandler(async (req, res) => {
 
   tests.forEach((test) => {
     test.submissions.forEach((submission) => {
+      if (!isCurrentStudentSubmission(submission)) return;
       if (!submission.submittedAt) return;
       const d = new Date(submission.submittedAt);
       const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
@@ -116,9 +131,10 @@ const getAdminDashboard = asyncHandler(async (req, res) => {
   });
 
   const averageScorePerTest = tests.map((test) => {
-    const count = test.submissions.length;
+    const currentSubmissions = test.submissions.filter(isCurrentStudentSubmission);
+    const count = currentSubmissions.length;
     const avgScore = count > 0
-      ? test.submissions.reduce((acc, item) => acc + getSubmissionScorePercent({ ...item, test }), 0) / count
+      ? currentSubmissions.reduce((acc, item) => acc + getSubmissionScorePercent({ ...item, test }), 0) / count
       : 0;
     return {
       testId: test.id,

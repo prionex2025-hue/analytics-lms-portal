@@ -61,6 +61,8 @@ const { createRateLimiter, authKeyByIp } = require("./middleware/rate-limit");
 const { requestIdMiddleware } = require("./middleware/request-id");
 const { metricsAuth } = require("./middleware/metrics-auth");
 const { createResponseCache, createResponseCacheInvalidationHook } = require("./middleware/response-cache");
+const { bindReportWorkspace } = require("./middleware/report-workspace");
+const { REPORT_WORKSPACE } = require("./constants/studentStatus");
 const { notFound, errorHandler } = require("./middleware/error-handler");
 const { setupCompleteValidationSystem } = require("./config/validation-integration.setup");
 const { getDb } = require("./utils/db");
@@ -626,7 +628,13 @@ app.use("/api/admin/students", authenticateAdmin, adminStudentsRoutes);
 app.use("/api/admin/departments", authenticateAdmin, adminDepartmentsRoutes);
 app.use("/api/admin/batches", authenticateAdmin, adminBatchesRoutes);
 app.use("/api/admin/events", authenticateAdmin, adminEventsRoutes);
-app.use("/api/admin/reports", authenticateAdmin, adminReportsRoutes);
+app.use("/api/admin/reports", authenticateAdmin, bindReportWorkspace(REPORT_WORKSPACE.CURRENT), adminReportsRoutes);
+app.use(
+  "/api/admin/passout-reports",
+  authenticateAdmin,
+  bindReportWorkspace(REPORT_WORKSPACE.PASSOUT),
+  adminReportsRoutes
+);
 app.use("/api/admin/jobs", authenticateAdmin, adminJobsRoutes);
 app.use("/api/admin/passout", authenticateAdmin, adminPassoutRoutes);
 app.use("/api/admin/search", authenticateAdmin, adminSearchRoutes);
@@ -644,7 +652,13 @@ app.use("/api/college-admin/students", authenticateCollegeAdmin, adminStudentsRo
 app.use("/api/college-admin/departments", authenticateCollegeAdmin, adminDepartmentsRoutes);
 app.use("/api/college-admin/batches", authenticateCollegeAdmin, adminBatchesRoutes);
 app.use("/api/college-admin/events", authenticateCollegeAdmin, adminEventsRoutes);
-app.use("/api/college-admin/reports", authenticateCollegeAdmin, adminReportsRoutes);
+app.use("/api/college-admin/reports", authenticateCollegeAdmin, bindReportWorkspace(REPORT_WORKSPACE.CURRENT), adminReportsRoutes);
+app.use(
+  "/api/college-admin/passout-reports",
+  authenticateCollegeAdmin,
+  bindReportWorkspace(REPORT_WORKSPACE.PASSOUT),
+  adminReportsRoutes
+);
 app.use("/api/college-admin/jobs", authenticateCollegeAdmin, adminJobsRoutes);
 app.use("/api/college-admin/passout", authenticateCollegeAdmin, adminPassoutRoutes);
 app.use("/api/college-admin/search", authenticateCollegeAdmin, adminSearchRoutes);
@@ -663,7 +677,12 @@ app.use("/api/super-admin/tests", superAdminTestsRoutes);
 app.use("/api/super-admin/batches", superAdminBatchesRoutes);
 app.use("/api/super-admin/departments", superAdminDepartmentsRoutes);
 app.use("/api/super-admin/events", superAdminEventsRoutes);
-app.use("/api/super-admin/reports", superAdminReportsRoutes);
+app.use("/api/super-admin/reports", bindReportWorkspace(REPORT_WORKSPACE.CURRENT), superAdminReportsRoutes);
+app.use(
+  "/api/super-admin/passout-reports",
+  bindReportWorkspace(REPORT_WORKSPACE.PASSOUT),
+  superAdminReportsRoutes
+);
 app.use("/api/super-admin/analytics", superAdminAnalyticsRoutes);
 app.use("/api/super-admin/passout", authenticateSuperAdmin, superAdminPassoutRoutes);
   
@@ -686,7 +705,12 @@ app.use("/api/superadmin/tests", superAdminTestsRoutes);
 app.use("/api/superadmin/batches", superAdminBatchesRoutes);
 app.use("/api/superadmin/departments", superAdminDepartmentsRoutes);
 app.use("/api/superadmin/events", superAdminEventsRoutes);
-app.use("/api/superadmin/reports", superAdminReportsRoutes);
+app.use("/api/superadmin/reports", bindReportWorkspace(REPORT_WORKSPACE.CURRENT), superAdminReportsRoutes);
+app.use(
+  "/api/superadmin/passout-reports",
+  bindReportWorkspace(REPORT_WORKSPACE.PASSOUT),
+  superAdminReportsRoutes
+);
 app.use("/api/superadmin/analytics", superAdminAnalyticsRoutes);
  
 app.use("/api/superadmin/settings", superAdminSettingsRoutes);

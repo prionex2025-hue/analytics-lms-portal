@@ -654,13 +654,18 @@ const buildTestWiseResults = ({ tests = [], students = [], submissions = [], dep
     const sid = String(submission.user?.id || submission.userId || "");
     const tid = String(submission.testId || submission.test?.id || "");
     if (!sid || !codeByTestId.has(tid)) return;
-    const scorePercent = formatScorePercent(submission.score, submission.test?.totalMarks || 0);
+    const totalMarks = Number(submission.test?.totalMarks || 0);
+    const scorePercent = formatScorePercent(submission.score, totalMarks);
     const key = `${sid}:${tid}`;
     const current = best.get(key);
     if (!current || scorePercent > current.scorePercent) {
       best.set(key, {
         scorePercent,
+        score: toNumber(submission.score),
+        totalMarks,
+        timeSpentSeconds: toNumber(submission.timeSpentSeconds),
         timeMin: secondsToMinutes(submission.timeSpentSeconds),
+        status: String(submission.status || "SUBMITTED").toUpperCase(),
         violations: toNumber(submission.violationCount || submission.violations?.length || 0),
       });
     }
@@ -695,7 +700,18 @@ const buildTestWiseResults = ({ tests = [], students = [], submissions = [], dep
       const cells = ordered.map((test) => {
         const tid = String(test.id);
         const result = best.get(`${sid}:${tid}`);
-        if (result) return { code: codeByTestId.get(tid), status: "scored", scorePercent: round1(result.scorePercent), violations: result.violations };
+        if (result) {
+          return {
+            code: codeByTestId.get(tid),
+            status: "scored",
+            scorePercent: round1(result.scorePercent),
+            score: result.score,
+            maxMarks: result.totalMarks,
+            timeTakenSeconds: result.timeSpentSeconds,
+            submitStatus: result.status,
+            violations: result.violations,
+          };
+        }
         return { code: codeByTestId.get(tid), status: isStudentAssignedToTest(student, test) ? "absent" : "not_assigned" };
       });
       const scored = cells.filter((cell) => cell.status === "scored");
@@ -795,8 +811,20 @@ const buildInstitutionReportPayload = async ({
     ...(scopedDepartmentId ? { departmentId: scopedDepartmentId } : {}),
     ...studentLifecycleWhere,
     ...(year ? { year } : {}),
-    ...(scopedBatchId ? { OR: [{ batchId: scopedBatchId }, { batchIds: { in: [scopedBatchId] } }] } : {}),
   };
+  if (scopedBatchId) {
+    const batchMembership = {
+      OR: [
+        { batchId: scopedBatchId },
+        { batchIds: { in: [scopedBatchId] } },
+      ],
+    };
+    studentWhere.AND = studentWhere.AND
+      ? (Array.isArray(studentWhere.AND) ? [...studentWhere.AND, batchMembership] : [studentWhere.AND, batchMembership])
+      : [batchMembership];
+  } else if (studentWhere.OR) {
+    delete studentWhere.OR;
+  }
 
   const students = await db.student.findMany({
     where: studentWhere,
@@ -838,8 +866,20 @@ const buildInstitutionReportPayload = async ({
       ...studentLifecycleWhere,
       ...(scopedDepartmentId ? { departmentId: scopedDepartmentId } : {}),
       ...(year ? { year } : {}),
-      ...(scopedBatchId ? { OR: [{ batchId: scopedBatchId }, { batchIds: { in: [scopedBatchId] } }] } : {}),
     };
+    if (scopedBatchId) {
+      const batchMembership = {
+        OR: [
+          { batchId: scopedBatchId },
+          { batchIds: { in: [scopedBatchId] } },
+        ],
+      };
+      submissionUserWhere.AND = submissionUserWhere.AND
+        ? (Array.isArray(submissionUserWhere.AND) ? [...submissionUserWhere.AND, batchMembership] : [submissionUserWhere.AND, batchMembership])
+        : [batchMembership];
+    } else if (submissionUserWhere.OR) {
+      delete submissionUserWhere.OR;
+    }
 
     [submissions, incompleteSubmissions] = await Promise.all([
       db.submission.findMany({

@@ -12,6 +12,7 @@ import {
   ShieldUser,
   Users,
   Archive,
+  BookMarked,
 } from "lucide-react";
 import { ADMIN_PERMISSIONS } from "@/features/Admin/adminPermissions";
 
@@ -25,6 +26,7 @@ export const createAdminNavGroups = (basePath) => {
       items: [
         { to: `${basePath}/dashboard`, label: "Dashboard", icon: LayoutDashboard },
         { to: `${basePath}/reports`, label: "Reports", icon: BarChart3, permissions: [ADMIN_PERMISSIONS.VIEW_REPORTS] },
+        { to: `${basePath}/passout-reports`, label: "Passout Reports Library", icon: BookMarked, permissions: [ADMIN_PERMISSIONS.VIEW_REPORTS] },
         { to: `${basePath}/analytics`, label: "Analytics", icon: ChartNoAxesCombined, permissions: [ADMIN_PERMISSIONS.VIEW_ANALYTICS] },
       ],
     },

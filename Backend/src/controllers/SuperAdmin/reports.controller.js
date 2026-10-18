@@ -24,19 +24,22 @@ const {
 const {
   REPORTABLE_SUBMISSION_STATUSES,
   buildStudentLifecycleWhere,
+  buildBatchMembershipWhere,
   buildReportScopeMetadata,
   normalizeStudentScope,
-  normalizeAcademicStatus,
   normalizePassoutYear,
   normalizeOptionalId,
+  resolveRequestReportScope,
+  resolveRequestAcademicStatus,
 } = require("../../services/report-scope.service");
 const { paginateAnalyticsPayload } = require("../../services/report-list-pagination.service");
 const { PASS_THRESHOLD_PERCENT } = require("../../utils/stats");
 
-// Prisma student filter that matches a student assigned to a batch either via the
-// scalar batchId or the batchIds[] array (students can belong to multiple batches).
-const buildBatchStudentWhere = (batchId) =>
-  batchId ? { OR: [{ batchId }, { batchIds: { in: [batchId] } }] } : {};
+// Student filter that matches a batch assignment recorded either on the scalar
+// `batchId` or inside the `batchIds[]` array (students can belong to multiple
+// batches). Reuses the shared predicate so every report path enforces the same
+// membership semantics (D-17).
+const buildBatchStudentWhere = buildBatchMembershipWhere;
 
 // Scalar student fields the report rows need; group names come from
 // attachStudentGroups (batched) instead of per-student includes.
@@ -151,6 +154,21 @@ const validateReportScope = async ({ db, collegeId, departmentId, batchId, stude
     if (!student) {
       throw new ApiError(404, "Student not found for selected report scope");
     }
+    if (batchId) {
+      const batchMembership = buildBatchStudentWhere(batchId);
+      if (batchMembership.OR) {
+        const hasMembership = await db.student.count({
+          where: {
+            id: studentId,
+            collegeId,
+            OR: batchMembership.OR,
+          },
+        });
+        if (hasMembership === 0) {
+          throw new ApiError(404, "Student not found for selected report scope");
+        }
+      }
+    }
   }
 
   if (testId) {
@@ -183,7 +201,8 @@ const generateSuperReport = asyncHandler(async (req, res) => {
   const testId = selectedTestIds.length === 1 ? selectedTestIds[0] : "";
   const testIds = selectedTestIds.length > 1 ? selectedTestIds : [];
   const year = normalizeStudentYear(filters.year);
-  const studentScope = normalizeStudentScope(filters.studentScope);
+  // The trusted route workspace overrides any client-supplied body scope.
+  const studentScope = req.reportWorkspace ? req.reportWorkspace : normalizeStudentScope(filters.studentScope);
   const passoutYear = normalizePassoutYear(filters.passoutYear);
   const passoutCohortId = normalizeOptionalId(filters.passoutCohortId);
 
@@ -198,6 +217,19 @@ const generateSuperReport = asyncHandler(async (req, res) => {
     }
   }
 
+  // Export rules: the queued report job only ever renders a PDF. A selection of
+  // several tests is a consolidated Excel report, produced synchronously by
+  // GET /reports/export.xlsx — so a multi-test PDF request is rejected rather
+  // than generating a wide, unreadable PDF.
+  if (testIds.length > 1) {
+    throw new ApiError(
+      422,
+      "A PDF report can only be generated for a single test. Select one test for PDF, or export several tests as a consolidated Excel (.xlsx) report.",
+      { selectedTestCount: testIds.length, allowedFormat: "xlsx" },
+      "MULTI_TEST_PDF_UNSUPPORTED"
+    );
+  }
+
   await validateReportScope({ db, collegeId, departmentId, batchId, studentId, testId, studentScope, passoutYear, passoutCohortId });
   const reportFilters = { ...filters, collegeId };
   delete reportFilters.testId;
@@ -210,6 +242,7 @@ const generateSuperReport = asyncHandler(async (req, res) => {
   if (testId) reportFilters.testId = testId;
   if (year) reportFilters.year = year;
   reportFilters.studentScope = studentScope;
+  reportFilters.reportWorkspace = studentScope;
   if (passoutYear) reportFilters.passoutYear = passoutYear;
   if (passoutCohortId) reportFilters.passoutCohortId = passoutCohortId;
 
@@ -240,8 +273,8 @@ const getSuperReportAnalytics = asyncHandler(async (req, res) => {
   const testId = normalizeId(req.query.testId);
   const year = normalizeStudentYear(req.query.year);
   const reportScopeFilters = {
-    studentScope: normalizeStudentScope(req.query.studentScope),
-    academicStatus: normalizeAcademicStatus(req.query.academicStatus),
+    studentScope: resolveRequestReportScope(req),
+    academicStatus: resolveRequestAcademicStatus(req),
     passoutYear: normalizePassoutYear(req.query.passoutYear),
     passoutCohortId: normalizeOptionalId(req.query.passoutCohortId),
   };
@@ -273,10 +306,19 @@ const getSuperReportAnalytics = asyncHandler(async (req, res) => {
     ...(collegeId ? { collegeId } : {}),
     ...studentLifecycleWhere,
     ...(departmentId ? { departmentId } : {}),
-    ...buildBatchStudentWhere(batchId),
     ...(studentId ? { id: studentId } : {}),
     ...(year ? { year } : {}),
   };
+  if (batchId) {
+    const batchMembership = buildBatchStudentWhere(batchId);
+    if (batchMembership.OR) {
+      studentWhere.AND = studentWhere.AND
+        ? (Array.isArray(studentWhere.AND) ? [...studentWhere.AND, batchMembership] : [studentWhere.AND, batchMembership])
+        : [batchMembership];
+    }
+  } else if (studentWhere.OR) {
+    delete studentWhere.OR;
+  }
 
   // Test scope resolved with the SAME visibility helper the College Admin report
   // uses, so a Super Admin sees exactly the tests a College Admin would for the
@@ -720,8 +762,8 @@ const buildSuperReportTestsPayload = async (req, { all = false } = {}) => {
   const search = String(req.query.search || "").trim().toLowerCase();
   const statusFilter = String(req.query.status || "").trim().toUpperCase();
   const reportScopeFilters = {
-    studentScope: normalizeStudentScope(req.query.studentScope),
-    academicStatus: normalizeAcademicStatus(req.query.academicStatus),
+    studentScope: resolveRequestReportScope(req),
+    academicStatus: resolveRequestAcademicStatus(req),
     passoutYear: normalizePassoutYear(req.query.passoutYear),
     passoutCohortId: normalizeOptionalId(req.query.passoutCohortId),
   };
@@ -765,20 +807,39 @@ const buildSuperReportTestsPayload = async (req, { all = false } = {}) => {
   const testIds = tests.map((test) => String(test.id));
 
   // Year narrows the participation denominator, matching the admin tests list.
-  const [inScopeStudentCount, departmentNames, batchNames, questionMarks] = await Promise.all([
-    db.student.count({
+  // The same scoped student IDs constrain the submission numerator so a current
+  // test metric can never be inflated by passout submissions (and vice versa).
+  const [scopedStudentRows, departmentNames, batchNames, questionMarks] = await Promise.all([
+    db.student.findMany({
       where: {
         collegeId,
         ...buildStudentLifecycleWhere(reportScopeFilters),
         ...(departmentId ? { departmentId } : {}),
         ...(year ? { year } : {}),
-        ...buildBatchStudentWhere(batchId),
       },
+      select: { id: true },
     }),
     loadNamesById(db, "department", tests.map((test) => test.departmentId)),
     loadNamesById(db, "batch", tests.map((test) => test.batchId)),
     sumQuestionMarksByTest(testIds),
   ]);
+  if (batchId) {
+    const batchMembership = buildBatchStudentWhere(batchId);
+    if (batchMembership.OR) {
+      const membershipRows = await db.student.findMany({
+        where: {
+          collegeId,
+          id: { in: scopedStudentRows.map((s) => s.id) },
+          OR: batchMembership.OR,
+        },
+        select: { id: true },
+      });
+      const membershipSet = new Set(membershipRows.map((r) => String(r.id)));
+      scopedStudentRows.splice(0, scopedStudentRows.length, ...membershipRows);
+    }
+  }
+  const scopedStudentIds = scopedStudentRows.map((student) => String(student.id));
+  const inScopeStudentCount = scopedStudentIds.length;
 
   const { rows: submissions, truncated } = await collectSubmissions({
     db,
@@ -786,6 +847,7 @@ const buildSuperReportTestsPayload = async (req, { all = false } = {}) => {
       collegeId,
       status: { in: REPORTABLE_SUBMISSION_STATUSES },
       testId: { in: testIds },
+      userId: { in: scopedStudentIds },
       ...(dateFrom || dateTo
         ? { submittedAt: { ...(dateFrom ? { gte: dateFrom } : {}), ...(dateTo ? { lte: dateTo } : {}) } }
         : {}),
@@ -898,8 +960,8 @@ const getSuperReportTableDashboard = asyncHandler(async (req, res) => {
   const studentId = normalizeId(req.query.studentId);
   const year = normalizeStudentYear(req.query.year);
   const reportScopeFilters = {
-    studentScope: normalizeStudentScope(req.query.studentScope),
-    academicStatus: normalizeAcademicStatus(req.query.academicStatus),
+    studentScope: resolveRequestReportScope(req),
+    academicStatus: resolveRequestAcademicStatus(req),
     passoutYear: normalizePassoutYear(req.query.passoutYear),
     passoutCohortId: normalizeOptionalId(req.query.passoutCohortId),
   };
@@ -945,8 +1007,15 @@ const getSuperReportTableDashboard = asyncHandler(async (req, res) => {
     ...(studentId ? { id: studentId } : {}),
     ...(departmentId ? { departmentId } : {}),
     ...(year ? { year } : {}),
-    ...buildBatchStudentWhere(batchId),
   };
+  if (batchId) {
+    const batchMembership = buildBatchStudentWhere(batchId);
+    if (batchMembership.OR) {
+      tableStudentWhere.AND = tableStudentWhere.AND
+        ? (Array.isArray(tableStudentWhere.AND) ? [...tableStudentWhere.AND, batchMembership] : [tableStudentWhere.AND, batchMembership])
+        : [batchMembership];
+    }
+  }
   // Student names/groups come from this one scoped query (plus two batched name
   // lookups) instead of three lookups per submission.
   const [tableStudents, questionMarks] = await Promise.all([
@@ -1113,7 +1182,7 @@ const getSuperReportFilterOptions = asyncHandler(async (req, res) => {
   }
   await validateReportScope({ db, collegeId });
 
-  const [departments, batches, tests, passoutCohorts] = await Promise.all([
+  const [departments, batches, tests, passoutCohorts, passoutYearRows] = await Promise.all([
     db.department.findMany({ where: { collegeId }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
     db.batch.findMany({
       where: { collegeId },
@@ -1132,9 +1201,18 @@ const getSuperReportFilterOptions = asyncHandler(async (req, res) => {
       orderBy: [{ passoutYear: "desc" }, { createdAt: "desc" }],
       take: 100,
     }),
+    db.student.findMany({
+      where: { collegeId, studentStatus: "PASSOUT", passoutYear: { not: null } },
+      select: { passoutYear: true },
+    }),
   ]);
 
-  res.status(200).json({ departments, batches, tests, passoutCohorts });
+  const passoutYears = [...new Set([
+    ...passoutCohorts.map((cohort) => cohort.passoutYear),
+    ...passoutYearRows.map((student) => student.passoutYear),
+  ].filter(Boolean))].map(Number).filter(Number.isFinite).sort((a, b) => b - a);
+
+  res.status(200).json({ departments, batches, tests, passoutCohorts, passoutYears });
 });
 
 const getPassoutCohorts = asyncHandler(async (req, res) => {
@@ -1148,16 +1226,29 @@ const getPassoutCohorts = asyncHandler(async (req, res) => {
 
   await validateReportScope({ db, collegeId });
 
-  const cohorts = await db.studentPassoutCohort.findMany({
-    where: {
-      collegeId,
-      status: "COMPLETED",
-    },
-    orderBy: [{ passoutYear: "desc" }, { createdAt: "desc" }],
-    take: 100,
-  });
+  const [cohorts, passoutYearRows] = await Promise.all([
+    db.studentPassoutCohort.findMany({
+      where: {
+        collegeId,
+        status: "COMPLETED",
+      },
+      orderBy: [{ passoutYear: "desc" }, { createdAt: "desc" }],
+      take: 100,
+    }),
+    // Derive years from PASSOUT students as well as cohorts: scoped promotion
+    // jobs produce PASSOUT students with no cohort record.
+    db.student.findMany({
+      where: { collegeId, studentStatus: "PASSOUT", passoutYear: { not: null } },
+      select: { passoutYear: true },
+    }),
+  ]);
 
-  res.status(200).json({ data: cohorts });
+  const passoutYears = [...new Set([
+    ...cohorts.map((cohort) => cohort.passoutYear),
+    ...passoutYearRows.map((student) => student.passoutYear),
+  ].filter(Boolean))].map(Number).filter(Number.isFinite).sort((a, b) => b - a);
+
+  res.status(200).json({ data: cohorts, passoutYears });
 });
 
 // Most recent escalations considered by the escalations inbox. Status is derived
