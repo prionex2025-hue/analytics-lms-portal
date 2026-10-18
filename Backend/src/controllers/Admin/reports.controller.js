@@ -325,20 +325,6 @@ const buildReportAnalyticsPayload = async (req, queryOverrides = {}) => {
     studentWhere.AND = studentWhere.AND
       ? (Array.isArray(studentWhere.AND) ? [...studentWhere.AND, batchMembership] : [studentWhere.AND, batchMembership])
       : [batchMembership];
-  } else if (studentWhere.OR) {
-    delete studentWhere.OR;
-  }
-  if (scopedBatchId) {
-    const batchMembership = {
-      OR: [
-        { batchId: scopedBatchId },
-        { batchIds: { in: [scopedBatchId] } },
-      ],
-    };
-    studentWhere.AND = studentWhere.AND
-      ? (Array.isArray(studentWhere.AND) ? [...studentWhere.AND, batchMembership] : [studentWhere.AND, batchMembership])
-      : [batchMembership];
-    delete studentWhere.OR;
   }
   const students = await db.student.findMany({
     where: studentWhere,
@@ -1740,15 +1726,13 @@ const getReportStudentDetailDashboard = asyncHandler(async (req, res) => {
   });
   const studentLifecycleWhere = buildStudentLifecycleWhere(filters);
 
-  const student = await db.student.findFirst({
-    where: {
-      id: studentId,
-      collegeId: req.collegeId,
-      ...studentLifecycleWhere,
-      ...(scope.departmentId ? { departmentId: scope.departmentId } : {}),
-      ...(filters.year ? { year: filters.year } : {}),
-    },
-  });
+  const studentWhere = {
+    id: studentId,
+    collegeId: req.collegeId,
+    ...studentLifecycleWhere,
+    ...(scope.departmentId ? { departmentId: scope.departmentId } : {}),
+    ...(filters.year ? { year: filters.year } : {}),
+  };
   if (scope.batchId) {
     const batchMembership = {
       OR: [
@@ -1756,14 +1740,14 @@ const getReportStudentDetailDashboard = asyncHandler(async (req, res) => {
         { batchIds: { in: [scope.batchId] } },
       ],
     };
-    student.where = {
-      ...student.where,
-      AND: student.where.AND
-        ? (Array.isArray(student.where.AND) ? [...student.where.AND, batchMembership] : [student.where.AND, batchMembership])
-        : [batchMembership],
-    };
-    delete student.where.OR;
+    studentWhere.AND = studentWhere.AND
+      ? (Array.isArray(studentWhere.AND) ? [...studentWhere.AND, batchMembership] : [studentWhere.AND, batchMembership])
+      : [batchMembership];
   }
+
+  const student = await db.student.findFirst({
+    where: studentWhere,
+    include: {
       department: { select: { name: true } },
       batch: { select: { name: true } },
       submissions: {
