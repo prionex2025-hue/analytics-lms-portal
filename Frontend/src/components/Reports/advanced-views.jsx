@@ -63,7 +63,9 @@ export function ItemAnalysisView({ query }) {
         <p className="text-sm text-text-secondary">
           <strong className="text-text-primary">{summary.totalQuestions ?? items.length}</strong> questions ·{" "}
           <strong className={flaggedCount ? "text-danger" : "text-text-primary"}>{flaggedCount}</strong> need review · students answered{" "}
-          <strong className="text-text-primary">{Math.round((summary.averageDifficulty || 0) * 100)}%</strong> correctly on average
+          <strong className="text-text-primary">
+            {summary.averageDifficulty == null ? NO_DATA_LABEL : `${Math.round(summary.averageDifficulty * 100)}%`}
+          </strong> correctly on average
         </p>
         <div className="flex overflow-hidden rounded-lg border border-border text-xs font-medium">
           {[
@@ -104,7 +106,11 @@ export function ItemAnalysisView({ query }) {
                     <p className="line-clamp-2" title={item.prompt}>{item.prompt || "-"}</p>
                   </td>
                   <td className="whitespace-nowrap px-4 py-3">
-                    <ScoreBadge score={Math.round((item.difficulty || 0) * 100)} />
+                    {item.difficulty == null ? (
+                      <span className="text-xs text-text-secondary">{NO_DATA_LABEL}</span>
+                    ) : (
+                      <ScoreBadge score={Math.round(item.difficulty * 100)} />
+                    )}
                     <span className="ml-1.5 text-xs tabular-nums text-text-secondary">{item.correct}/{item.attempts}</span>
                   </td>
                   <td className="max-w-xs px-4 py-3 text-text-secondary">

@@ -72,7 +72,8 @@ const computeItemAnalysis = ({ questions = [], submissions = [], answers = [] } 
     const questionAnswers = answersByQuestion.get(String(question.id)) || [];
     const attempts = questionAnswers.length;
     const correct = questionAnswers.filter((answer) => answer.isCorrect === true).length;
-    const difficulty = attempts > 0 ? correct / attempts : 0;
+    // No attempts means no difficulty observation, not "everyone got it wrong".
+    const difficulty = attempts > 0 ? correct / attempts : null;
 
     let discrimination = 0;
     if (groups.usable) {
@@ -109,8 +110,8 @@ const computeItemAnalysis = ({ questions = [], submissions = [], answers = [] } 
     const reasons = [];
     if (attempts > 0 && discrimination < 0) reasons.push("NEGATIVE_DISCRIMINATION");
     else if (groups.usable && attempts > 0 && discrimination < 0.2) reasons.push("LOW_DISCRIMINATION");
-    if (attempts > 0 && difficulty < 0.3) reasons.push("VERY_HARD");
-    if (attempts > 0 && difficulty >= 0.95) reasons.push("TOO_EASY");
+    if (difficulty != null && difficulty < 0.3) reasons.push("VERY_HARD");
+    if (difficulty != null && difficulty >= 0.95) reasons.push("TOO_EASY");
     const topDistractor = distractors
       .filter((option) => !option.isCorrect && option.count > 0)
       .sort((a, b) => b.count - a.count)[0] || null;
@@ -126,8 +127,8 @@ const computeItemAnalysis = ({ questions = [], submissions = [], answers = [] } 
       correct,
       incorrect: attempts - correct,
       unanswered,
-      difficulty: Number(difficulty.toFixed(4)),
-      difficultyLabel: difficultyLabel(difficulty),
+      difficulty: difficulty == null ? null : Number(difficulty.toFixed(4)),
+      difficultyLabel: difficulty == null ? "NO_DATA" : difficultyLabel(difficulty),
       discrimination: Number(discrimination.toFixed(4)),
       discriminationLabel: groups.usable ? discriminationLabel(discrimination) : "INSUFFICIENT_DATA",
       medianTimeSeconds: Math.round(median(questionAnswers.map((answer) => toFinite(answer.timeSpentSeconds)))),
@@ -146,10 +147,10 @@ const computeItemAnalysis = ({ questions = [], submissions = [], answers = [] } 
     flaggedQuestions: items.filter((item) => item.flagged).length,
     averageDifficulty: answered.length
       ? Number((answered.reduce((sum, item) => sum + item.difficulty, 0) / answered.length).toFixed(4))
-      : 0,
+      : null,
     averageDiscrimination: answered.length
       ? Number((answered.reduce((sum, item) => sum + item.discrimination, 0) / answered.length).toFixed(4))
-      : 0,
+      : null,
     groupSplitUsable: groups.usable,
   };
 

@@ -204,7 +204,7 @@ const svgColumns = (items = [], { width = 460, height = 170, color = PALETTE.pri
     const fill = item.color || color;
     return `
       <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1, h).toFixed(1)}" rx="3" fill="${fill}" />
-      <text x="${(x + barW / 2).toFixed(1)}" y="${(y - 4).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="700" fill="#0F172A">${escapeHtml(String(item.value))}</text>
+      <text x="${(x + barW / 2).toFixed(1)}" y="${(y - 4).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="700" fill="#0F172A">${escapeHtml(item.value == null ? NO_DATA_CELL : String(item.value))}</text>
       <text x="${(x + barW / 2).toFixed(1)}" y="${(height - 8).toFixed(1)}" text-anchor="middle" font-size="9" fill="#64748B">${escapeHtml(item.label)}</text>`;
   }).join("");
   return `<svg viewBox="0 0 ${width} ${height}" width="100%" role="img"><line x1="0" y1="${height - padBottom}" x2="${width}" y2="${height - padBottom}" stroke="#E2E8F0" />${bars}</svg>`;
@@ -602,7 +602,7 @@ const buildInstitutionReportHTML = (reportJob, reportData) => {
     </section>`;
 
   // ---- Question Analytics (only when a single test is in scope) ----
-  const qaPct = (n, d) => (num(d) > 0 ? round1((num(n) / num(d)) * 100) : 0);
+  const qaPct = (n, d) => (num(d) > 0 ? round1((num(n) / num(d)) * 100) : null);
   const questionPage = questionAnalytics
     ? (() => {
         const qaItems = questionAnalytics.items;
@@ -624,8 +624,8 @@ const buildInstitutionReportHTML = (reportJob, reportData) => {
       <h2 class="section-title">Question Analytics</h2>
       <div class="kpi-grid">
         ${kpiCard(num(qaSummary.totalQuestions), "Questions")}
-        ${kpiCard(`${round1(num(qaSummary.averageDifficulty) * 100)}%`, "Avg Correct", "tone-primary")}
-        ${kpiCard(round1(num(qaSummary.averageDiscrimination)), "Avg Discrimination")}
+        ${kpiCard(qaSummary.averageDifficulty == null ? NO_DATA_CELL : `${round1(qaSummary.averageDifficulty * 100)}%`, "Avg Correct", "tone-primary")}
+        ${kpiCard(qaSummary.averageDiscrimination == null ? NO_DATA_CELL : round1(qaSummary.averageDiscrimination), "Avg Discrimination")}
         ${kpiCard(num(qaSummary.flaggedQuestions), "Need Revision", num(qaSummary.flaggedQuestions) > 0 ? "tone-danger" : "")}
       </div>
 
@@ -644,12 +644,12 @@ const buildInstitutionReportHTML = (reportJob, reportData) => {
       ${tableOrEmpty(qaItems, [
           { label: "Q", align: "num", render: (row) => `Q${num(row.order)}` },
           { label: "Difficulty", render: (row) => escapeHtml(String(row.difficultyLabel || "-").replace(/_/g, " ")) },
-          { label: "Correct %", align: "num", render: (row) => `${qaPct(row.correct, row.attempts)}%` },
-          { label: "Wrong %", align: "num", render: (row) => `${qaPct(row.incorrect, row.attempts)}%` },
-          { label: "Skipped %", align: "num", render: (row) => `${qaPct(row.unanswered, row.attempts)}%` },
+          { label: "Correct %", align: "num", render: (row) => formatPercentCell(qaPct(row.correct, row.attempts)) },
+          { label: "Wrong %", align: "num", render: (row) => formatPercentCell(qaPct(row.incorrect, row.attempts)) },
+          { label: "Skipped %", align: "num", render: (row) => formatPercentCell(qaPct(row.unanswered, row.attempts)) },
           { label: "Avg Time", align: "num", render: (row) => `${num(row.avgTimeSeconds)}s` },
           { label: "Top Wrong", render: (row) => escapeHtml(row.topDistractor || "-") },
-          { label: "Discr.", align: "num", render: (row) => round1(num(row.discrimination)) },
+          { label: "Discr.", align: "num", render: (row) => formatNumberCell(row.discrimination) },
           { label: "Status", render: (row) => (row.flagged ? `<span class="pill pill-fail">Revise</span>` : `<span class="pill pill-pass">OK</span>`) },
         ], "No per-question data for this scope.")}
 
