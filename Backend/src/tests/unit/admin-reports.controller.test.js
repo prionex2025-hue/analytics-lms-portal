@@ -323,3 +323,79 @@ describe("Admin report comparatives: no-attempt vs measured zero", () => {
     expect(b1.passRate).toBe(0);
   });
 });
+
+describe("Admin report averages are attempt-weighted per submission", () => {
+  const selectedTest = { id: "test-1", title: "T", totalMarks: 100, subject: "Aptitude" };
+  const buildRequest = () => {
+    const student = (id, name) => ({
+      id,
+      fullName: name,
+      studentId: id,
+      year: 2,
+      departmentId: "dept-1",
+      batchId: "batch-1",
+      batchIds: ["batch-1"],
+      department: { name: "CSE" },
+      batch: { name: "B1" },
+    });
+    const submission = (id, userId, score) => ({
+      id,
+      testId: "test-1",
+      userId,
+      collegeId: "college-1",
+      status: "SUBMITTED",
+      score,
+      submittedAt: new Date("2026-01-01T00:00:00.000Z"),
+      user: { id: userId, fullName: userId, studentId: userId, year: 2, departmentId: "dept-1", batchId: "batch-1", batchIds: ["batch-1"] },
+      test: selectedTest,
+      violations: [],
+      answers: [],
+    });
+    const db = {
+      test: { findMany: jest.fn(async () => [selectedTest]) },
+      // Student A sat twice (90 + 30), student B once (0): the two denominators
+      // (per-submission vs mean-of-per-student-means) now disagree by design.
+      student: { findMany: jest.fn(async () => [student("student-1", "A"), student("student-2", "B")]) },
+      submission: {
+        count: jest.fn(async () => 3),
+        findMany: jest.fn(async () => [
+          submission("s-1", "student-1", 90),
+          submission("s-2", "student-1", 30),
+          submission("s-3", "student-2", 0),
+        ]),
+      },
+      department: { findMany: jest.fn(async () => [{ id: "dept-1", name: "CSE" }]) },
+      batch: {
+        findMany: jest
+          .fn()
+          .mockResolvedValueOnce([{ id: "batch-1" }])
+          .mockResolvedValueOnce([{ id: "batch-1", name: "B1" }]),
+      },
+    };
+    models.init.mockResolvedValue({ dbClient: db });
+    return {
+      query: { mode: "department", testId: "test-1", studentScope: "current" },
+      collegeId: "college-1",
+      admin: { id: "admin-1", role: "ADMIN", departmentId: "dept-1" },
+    };
+  };
+
+  it("computes the headline average over submissions, not per-student means", async () => {
+    const response = await invoke(getReportAnalytics, buildRequest());
+    expect(response.statusCode).toBe(200);
+
+    // (90 + 30 + 0) / 3 = 40 — NOT (60 + 0) / 2 = 30.
+    expect(response.payload.metrics.avgScore).toBe(40);
+    // Per-submission pass rate: only 90 >= 40 -> 1/3 = 33.33.
+    expect(response.payload.metrics.passRate).toBe(33.33);
+
+    const cse = response.payload.departmentComparative.find((row) => row.departmentId === "dept-1");
+    // The comparative uses the same per-submission denominator as the headline
+    // card and the SuperAdmin facet ("Scored 40% or more" on submissions).
+    expect(cse.avgScore).toBe(40);
+    expect(cse.passRate).toBe(33.33);
+
+    const batch = response.payload.batchComparative.find((row) => row.batchId === "batch-1");
+    expect(batch.passRate).toBe(33.33);
+  });
+});

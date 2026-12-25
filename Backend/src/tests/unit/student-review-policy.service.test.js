@@ -27,16 +27,17 @@ describe("student review policy", () => {
   });
 
   describe("once the test is over", () => {
-    it("treats a closed window (endsAt < now) as completed and reveals answers", () => {
-      const endedTest = { status: "LIVE", startsAt: past(), endsAt: past() };
-      expect(isTestCompleted(endedTest)).toBe(true);
-      expect(canRevealCorrectAnswers(endedTest)).toBe(true);
-      expect(maskCorrectAnswer("B", endedTest)).toBe("B");
+    it("keeps answers hidden after endsAt unless the test is explicitly completed (attempts may be extended)", () => {
+      const endedWindow = { status: "LIVE", startsAt: past(), endsAt: past() };
+      expect(isTestCompleted(endedWindow)).toBe(false);
+      expect(canRevealCorrectAnswers(endedWindow)).toBe(false);
+      expect(maskCorrectAnswer("B", endedWindow)).toBeNull();
     });
 
-    it("reveals for the legacy PUBLISHED status once the window has closed", () => {
-      const endedLegacy = { status: "PUBLISHED", startsAt: past(), endsAt: past() };
-      expect(canRevealCorrectAnswers(endedLegacy)).toBe(true);
+    it("reveals show_all only after the scheduled window has passed", () => {
+      const endedWindowShowAll = { status: "LIVE", startsAt: past(), endsAt: past(), reviewMode: "show_all" };
+      expect(canRevealCorrectAnswers(endedWindowShowAll)).toBe(true);
+      expect(maskCorrectAnswer("B", endedWindowShowAll)).toBe("B");
     });
 
     it("reveals when explicitly marked COMPLETED even if endsAt is missing", () => {

@@ -546,8 +546,15 @@ const run = async () => {
       findings.push("RESEND_API_KEY must be configured in production for password reset email delivery.");
     }
     findings.push(...warnIfInvalidEmail("RESEND_FROM_EMAIL", env.email.resendFromEmail));
-    if (String(env.email.resendFromEmail || "").toLowerCase() !== "noreply@analyticsedify.com") {
-      findings.push("RESEND_FROM_EMAIL must be noreply@analyticsedify.com for Analytics Edify production mail.");
+    // Any domain-owned noreply/no-reply sender is fine (DEPLOY.md tells operators
+    // to use their own verified domain); free-mail providers are not.
+    const resendFrom = String(env.email.resendFromEmail || "").trim().toLowerCase();
+    const isNoreplyAddress = /^no-?reply@/.test(resendFrom);
+    const isFreeMailDomain = /@(gmail|googlemail|yahoo|ymail|hotmail|outlook|live|msn|icloud|aol)\./.test(resendFrom);
+    if (resendFrom && (!isNoreplyAddress || isFreeMailDomain)) {
+      findings.push(
+        "RESEND_FROM_EMAIL must be a domain-owned noreply/no-reply address (verified in Resend), not a free-mail provider."
+      );
     }
     findings.push(...warnIfNonHttpsUrl("PASSWORD_RESET_FRONTEND_URL", env.passwordReset.frontendUrl));
     for (const [portal, resetUrl] of Object.entries(env.passwordReset.resetUrls || {})) {

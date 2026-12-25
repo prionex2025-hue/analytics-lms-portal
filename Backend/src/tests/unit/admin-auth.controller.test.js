@@ -83,6 +83,7 @@ describe("admin auth refresh", () => {
     });
 
     verifyRefreshToken.mockImplementation((token) => ({
+      type: "refresh",
       sub: "admin-1",
       role: "COLLEGE_ADMIN",
       exp: Math.floor(Date.now() / 1000) + (token === "rotated-refresh-token" ? 7200 : 3600),

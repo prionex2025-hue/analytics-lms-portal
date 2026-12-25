@@ -86,6 +86,8 @@ const submission = (userId, testId, score) => ({
 });
 
 const buildPayloadDb = () => ({
+  answer: { findMany: jest.fn(async () => []) },
+  violation: { findMany: jest.fn(async () => []) },
   batch: { findMany: jest.fn(async () => []) },
   department: { findMany: jest.fn(async () => [{ id: "d1", name: "CSE" }, { id: "d2", name: "ECE" }, { id: "d3", name: "MECH" }]) },
   test: { findMany: jest.fn(async () => TESTS) },

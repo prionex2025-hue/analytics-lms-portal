@@ -5,7 +5,9 @@
  * Deletes every student that belongs to the target batch (matched on either the
  * legacy scalar `batchId` or the `batchIds` array), mirroring the Super Admin
  * "delete student" behavior exactly:
- *   - deletes ONLY the student document (no cascade of submissions/violations)
+ *   - cascades the student's exam records (submissions/answers/violations,
+ *     test sessions, instruction agreements, resource views/downloads) so no
+ *     rows are orphaned, then deletes the student document
  *   - revokes the student's refresh tokens (DB + auth cache)
  *   - writes a SUPER_ADMIN_DELETE_STUDENT audit log per student
  *
@@ -71,6 +73,28 @@ const revokeStudentRefreshTokens = async (db, studentId) => {
       ),
     ),
   );
+};
+
+// Removes every exam record keyed by the student's userId so deleting the
+// student document never orphans submissions/answers/violations, sessions,
+// instruction agreements or resource engagement rows. Per-student and bounded,
+// so the streaming loop below keeps its one-student-at-a-time flow.
+const deleteStudentExamRecords = async (db, studentId) => {
+  const submissions = await db.submission.findMany({
+    where: { userId: studentId },
+    select: { id: true },
+  });
+  const submissionIds = submissions.map((item) => item.id);
+
+  if (submissionIds.length > 0) {
+    await db.answer.deleteMany({ where: { submissionId: { in: submissionIds } } });
+    await db.violation.deleteMany({ where: { submissionId: { in: submissionIds } } });
+  }
+  await db.submission.deleteMany({ where: { userId: studentId } });
+  await db.testSession.deleteMany({ where: { userId: studentId } });
+  await db.testInstructionAgreement.deleteMany({ where: { userId: studentId } });
+  await db.resourceView.deleteMany({ where: { userId: studentId } });
+  await db.resourceDownload.deleteMany({ where: { userId: studentId } });
 };
 
 const main = async () => {
@@ -148,6 +172,7 @@ const main = async () => {
   const failures = [];
   for (const s of students) {
     try {
+      await deleteStudentExamRecords(db, s.id);
       await db.student.delete({ where: { id: s.id } });
       await revokeStudentRefreshTokens(db, s.id);
       await createAuditLog({

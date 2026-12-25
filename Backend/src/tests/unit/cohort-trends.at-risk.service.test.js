@@ -174,4 +174,52 @@ describe("at-risk detection", () => {
     expect(students[0].riskLevel).toBe("MODERATE");
     expect(students[0].reasons.map((reason) => reason.code)).toEqual(["DECLINING"]);
   });
+
+  it("averages only the official attempt per test and keeps assignedTests distinct", () => {
+    const { students } = computeAtRisk({
+      students: [{
+        id: "s8",
+        name: "Retaker",
+        // Two distinct tests assigned, three sittings in total.
+        attempts: [
+          { testId: "t1", evaluationRule: "BEST_ATTEMPT", scorePercent: 30, date: "2026-01-01" },
+          { testId: "t1", evaluationRule: "BEST_ATTEMPT", scorePercent: 90, date: "2026-02-01" },
+          { testId: "t2", evaluationRule: "LAST_ATTEMPT", scorePercent: 20, date: "2026-01-01" },
+        ],
+        assignedTests: 2,
+        violations: 0,
+      }],
+      // The official average (55) sits exactly on the near-pass boundary, so a
+      // lone average signal is intentionally below the default surfacing bar.
+      // Drop the bar to 0 to inspect the computed metrics directly.
+      minRiskScore: 0,
+    });
+
+    // Average of the official attempts (90 best of t1, 20 last of t2) = 55 —
+    // not the 46.67 average of all three sittings.
+    expect(students[0].averageScore).toBe(55);
+    // Assigned tests stays the DISTINCT count (2), not inflated to 3 attempts.
+    expect(students[0].assignedTests).toBe(2);
+    expect(students[0].participation).toBe(100);
+    // The raw sitting count is still reported for the "Attempts" column.
+    expect(students[0].attempts).toBe(3);
+  });
+
+  it("honours LAST_ATTEMPT when choosing the official attempt", () => {
+    const { students } = computeAtRisk({
+      students: [{
+        id: "s9",
+        name: "Last wins",
+        attempts: [
+          { testId: "t1", evaluationRule: "LAST_ATTEMPT", scorePercent: 90, date: "2026-01-01" },
+          { testId: "t1", evaluationRule: "LAST_ATTEMPT", scorePercent: 25, date: "2026-02-01" },
+        ],
+        assignedTests: 1,
+        violations: 0,
+      }],
+    });
+
+    expect(students[0].averageScore).toBe(25);
+    expect(students[0].reasons.map((reason) => reason.code)).toContain("FAILING_AVERAGE");
+  });
 });

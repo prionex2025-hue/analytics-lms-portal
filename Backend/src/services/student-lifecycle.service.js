@@ -40,10 +40,11 @@ const validateExpectedPassoutYear = (value) => {
   return year;
 };
 
-const getEligibilityDate = (year, day = 1) => {
+const getEligibilityDate = (year, day = 1, calendarConfig = {}) => {
   const normalizedYear = validateExpectedPassoutYear(year);
   const normalizedDay = Math.max(1, Math.min(31, Number(day) || 1));
-  return new Date(Date.UTC(normalizedYear, EXPECTED_PASSOUT_MONTH - 1, normalizedDay, 0, 0, 0, 0));
+  const month = Math.max(1, Math.min(12, Number(calendarConfig?.expectedPassoutMonth || EXPECTED_PASSOUT_MONTH)));
+  return new Date(Date.UTC(normalizedYear, month - 1, normalizedDay, 0, 0, 0, 0));
 };
 
 const normalizeStudentLifecycleStatus = (status) => {
@@ -57,18 +58,28 @@ const normalizeStudentLifecycleStatus = (status) => {
 const isAlumniStatus = (status) =>
   [STUDENT_LIFECYCLE_STATUS.ALUMNI, LEGACY_LIFECYCLE_STATUS.GRADUATED].includes(String(status || "").trim().toUpperCase());
 
-const canStudentAuthenticate = (student = {}) => {
-  if (Object.prototype.hasOwnProperty.call(student, "studentStatus")) {
-    return normalizeStudentStatus(student.studentStatus) === STUDENT_STATUS.ACTIVE && student.isActive !== false;
+/**
+ * Both lifecycle fields can coexist on a student document (the schema defaults
+ * `studentStatus` to ACTIVE and `lifecycleStatus` to ACTIVE). A terminal value
+ * in EITHER field must block authentication and active-student eligibility;
+ * otherwise a suspended/alumni student with a stale `studentStatus: ACTIVE`
+ * mirror would still pass authorization checks.
+ */
+const hasActiveLifecycle = (student = {}) => {
+  if (student.isActive === false) return false;
+  if (Object.prototype.hasOwnProperty.call(student, "studentStatus")
+    && normalizeStudentStatus(student.studentStatus) !== STUDENT_STATUS.ACTIVE) {
+    return false;
   }
-  const lifecycleStatus = normalizeStudentLifecycleStatus(student.lifecycleStatus);
-  return lifecycleStatus === STUDENT_LIFECYCLE_STATUS.ACTIVE && student.isActive !== false;
+  if (Object.prototype.hasOwnProperty.call(student, "lifecycleStatus")
+    && normalizeStudentLifecycleStatus(student.lifecycleStatus) !== STUDENT_LIFECYCLE_STATUS.ACTIVE) {
+    return false;
+  }
+  return true;
 };
 
-const isCurrentStudent = (student = {}) =>
-  (Object.prototype.hasOwnProperty.call(student, "studentStatus")
-    ? normalizeStudentStatus(student.studentStatus) === STUDENT_STATUS.ACTIVE
-    : normalizeStudentLifecycleStatus(student.lifecycleStatus) === STUDENT_LIFECYCLE_STATUS.ACTIVE) && student.isActive !== false;
+const canStudentAuthenticate = hasActiveLifecycle;
+const isCurrentStudent = hasActiveLifecycle;
 
 const normalizePassoutYear = (value) => {
   if (value == null || value === "") return new Date().getFullYear();
@@ -79,10 +90,11 @@ const normalizePassoutYear = (value) => {
   return year;
 };
 
-const buildAcademicLabel = (passoutYear, label) => {
+const buildAcademicLabel = (passoutYear, label, calendarConfig = {}) => {
   const normalized = String(label || "").trim();
   if (normalized) return normalized;
-  return `${passoutYear - DEFAULT_DEGREE_YEARS}-${passoutYear}`;
+  const degreeYears = Math.max(1, Math.min(12, Number(calendarConfig?.degreeYears || DEFAULT_DEGREE_YEARS)));
+  return `${passoutYear - degreeYears}-${passoutYear}`;
 };
 
 const getStudentNumber = (student = {}) => student.enrollNumber || student.enrollmentNumber || student.studentId || "-";
@@ -215,9 +227,21 @@ const promoteStudentToPassout = async ({
   actorType = "SYSTEM",
   now = new Date(),
   tagSubmissions = true,
+  reason = "PASSOUT",
   manageTransaction = true,
 }) => {
   const passoutYear = normalizePassoutYear(rawPassoutYear);
+
+  // Load the full source record before the guarded update. The update result
+  // is intentionally not relied on for relations, because the custom Mongo
+  // client may return only the changed document fields. The source record is
+  // therefore the stable input for the immutable passout snapshot.
+  const sourceStudent = typeof db.student.findFirst === "function"
+    ? await db.student.findFirst({
+      where: { id: studentId, collegeId, studentStatus: STUDENT_STATUS.ACTIVE },
+      include: { department: true, batches: true },
+    })
+    : null;
 
   const applyCore = async (tx) => {
     const updated = await tx.student.update({
@@ -233,6 +257,8 @@ const promoteStudentToPassout = async ({
         archivedBy: actorId,
         archivedByAdminId: actorId,
         passoutYear,
+        passoutAt: now,
+        passoutReason: String(reason || "PASSOUT").trim().slice(0, 500),
         ...(passoutCohortId ? { passoutCohortId } : {}),
       },
     });
@@ -243,7 +269,7 @@ const promoteStudentToPassout = async ({
 
     // Normalize the promoted record so downstream side effects have the identity
     // fields even if the data layer returns a partial object.
-    const promoted = { ...updated, id: studentId, collegeId };
+    const promoted = { ...sourceStudent, ...updated, id: studentId, collegeId };
 
     const updatedSubmissions = tagSubmissions
       ? await tagPassoutSubmissions({ db: tx, students: [promoted], passoutYear, passoutCohortId })
@@ -274,11 +300,17 @@ const promoteStudentToPassout = async ({
       student: promoted,
       previousStatus: STUDENT_STATUS.ACTIVE,
       newStatus: STUDENT_LIFECYCLE_STATUS.ALUMNI,
-      reason: "PASSOUT",
+      reason: String(reason || "PASSOUT").trim().slice(0, 500),
       effectiveDate: now,
       actorId,
       actorType,
-      metadata: { passoutYear, passoutCohortId, studentStatus: STUDENT_STATUS.PASSOUT },
+      metadata: {
+        passoutYear,
+        passoutCohortId,
+        studentStatus: STUDENT_STATUS.PASSOUT,
+        previousStudentStatus: STUDENT_STATUS.ACTIVE,
+        newStudentStatus: STUDENT_STATUS.PASSOUT,
+      },
     });
   } catch (_error) {
     // Status history is best-effort; the authoritative status is already set.
@@ -293,6 +325,85 @@ const promoteStudentToPassout = async ({
   return result;
 };
 
+/**
+ * Reverse one passout transition without deleting history. The current
+ * student record is restored to ACTIVE, while the status event, audit log and
+ * immutable submission snapshots remain available for later review.
+ */
+const reverseStudentFromPassout = async ({
+  db,
+  studentId,
+  collegeId,
+  actorId = null,
+  actorType = "SYSTEM",
+  reason = "PASSOUT_REVERSED",
+  now = new Date(),
+}) => {
+  const existing = await db.student.findFirst({
+    where: { id: studentId, collegeId, studentStatus: STUDENT_STATUS.PASSOUT },
+  });
+
+  if (!existing) {
+    return { ok: false, reason: "NOT_CURRENTLY_PASSOUT" };
+  }
+
+  const applyCore = async (tx) => tx.student.update({
+    where: { id: studentId, collegeId, studentStatus: STUDENT_STATUS.PASSOUT },
+    data: {
+      studentStatus: STUDENT_STATUS.ACTIVE,
+      isActive: true,
+      lifecycleStatus: STUDENT_LIFECYCLE_STATUS.ACTIVE,
+      disabledReason: null,
+      disabledAt: null,
+      archivedAt: null,
+      archivedBy: null,
+      archivedByAdminId: null,
+      passoutYear: null,
+      passoutCohortId: null,
+      passoutAt: null,
+      passoutReason: null,
+      lastPassoutYear: existing.passoutYear || null,
+      lastPassoutAt: existing.passoutAt || existing.archivedAt || null,
+    },
+  });
+
+  const updated = await runInTransaction(db, applyCore);
+  if (!updated) {
+    return { ok: false, reason: "ALREADY_REVERSED_OR_CHANGED" };
+  }
+
+  try {
+    await recordStudentStatusChange({
+      db,
+      student: { ...existing, ...updated, id: studentId, collegeId },
+      previousStatus: existing.lifecycleStatus || STUDENT_LIFECYCLE_STATUS.ALUMNI,
+      newStatus: STUDENT_LIFECYCLE_STATUS.ACTIVE,
+      reason: String(reason || "PASSOUT_REVERSED").trim().slice(0, 500),
+      effectiveDate: now,
+      actorId,
+      actorType,
+      metadata: {
+        previousStudentStatus: STUDENT_STATUS.PASSOUT,
+        newStudentStatus: STUDENT_STATUS.ACTIVE,
+        originalPassoutYear: existing.passoutYear || null,
+        originalPassoutAt: existing.passoutAt || existing.archivedAt || null,
+      },
+    });
+  } catch (_error) {
+    // The status transition is authoritative. History failures are surfaced by
+    // operational monitoring and must not leave the student half-reversed.
+  }
+
+  try {
+    await revokeStudentSessions(db, studentId, now, "PASSOUT_REVERSED");
+  } catch (_error) {
+    // Reversal remains committed; the next authenticated request still checks
+    // the principal token version and active status.
+  }
+
+  return { ok: true, student: { ...existing, ...updated, id: studentId, collegeId } };
+};
+
 const promoteStudentsForPassout = async ({
   db,
   collegeId,
@@ -302,7 +413,12 @@ const promoteStudentsForPassout = async ({
   academicLabel: rawAcademicLabel,
 }) => {
   const passoutYear = normalizePassoutYear(rawPassoutYear);
-  const academicLabel = buildAcademicLabel(passoutYear, rawAcademicLabel);
+  const college = db.college?.findUnique
+    ? await db.college.findUnique({ where: { id: collegeId }, select: { academicCalendarConfig: true } }).catch(() => null)
+    : null;
+  const calendarConfig = college?.academicCalendarConfig || {};
+  const degreeYears = Math.max(1, Math.min(12, Number(calendarConfig.degreeYears || DEFAULT_DEGREE_YEARS)));
+  const academicLabel = buildAcademicLabel(passoutYear, rawAcademicLabel, calendarConfig);
   const now = new Date();
 
   const existingCohort = await db.studentPassoutCohort.findFirst({
@@ -326,7 +442,7 @@ const promoteStudentsForPassout = async ({
   const prior4Students = await db.student.findMany({
     where: {
       collegeId,
-      year: 4,
+      year: degreeYears,
       lifecycleStatus: { not: { in: TERMINAL_STUDENT_STATUSES } },
     },
     include: {
@@ -356,16 +472,16 @@ const promoteStudentsForPassout = async ({
 
   try {
     const step3 = await db.student.updateMany({
-      where: { collegeId, year: 3, lifecycleStatus: { not: { in: TERMINAL_STUDENT_STATUSES } } },
-      data: { year: 4 },
+      where: { collegeId, year: Math.max(1, degreeYears - 1), lifecycleStatus: { not: { in: TERMINAL_STUDENT_STATUSES } } },
+      data: { year: degreeYears },
     });
     const step2 = await db.student.updateMany({
-      where: { collegeId, year: 2, lifecycleStatus: { not: { in: TERMINAL_STUDENT_STATUSES } } },
-      data: { year: 3 },
+      where: { collegeId, year: Math.max(1, degreeYears - 2), lifecycleStatus: { not: { in: TERMINAL_STUDENT_STATUSES } } },
+      data: { year: Math.max(1, degreeYears - 1) },
     });
     const step1 = await db.student.updateMany({
       where: { collegeId, year: 1, lifecycleStatus: { not: { in: TERMINAL_STUDENT_STATUSES } } },
-      data: { year: 2 },
+      data: { year: Math.min(2, degreeYears - 1) },
     });
 
     let transitionedToAlumni = { count: 0 };
@@ -457,6 +573,7 @@ module.exports = {
   buildStudentPassoutSnapshot,
   promoteStudentsForPassout,
   promoteStudentToPassout,
+  reverseStudentFromPassout,
   revokeStudentSessions,
   tagPassoutSubmissions,
   runInTransaction,

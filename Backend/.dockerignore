@@ -3,6 +3,12 @@
 node_modules
 coverage
 uploads
+scripts/load/*.json
+*.pem
+*.key
+*.csv
+*.xlsx
+*.dump
 npm-debug.log*
 *.log
 Dockerfile*

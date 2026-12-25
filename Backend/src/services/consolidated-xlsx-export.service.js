@@ -103,7 +103,7 @@ const buildConsolidatedRow = (student, testCodes) => {
  * @param {Array}  params.tests [{ code, title, maxMarks, startedAt, topic }]
  * @param {Array}  params.students [{ name, cells: [{ code, status, score, maxMarks, scorePercent, timeTakenSeconds }] }]
  */
-const buildConsolidatedResultsXlsx = async ({ titleReportLine, tests = [], students = [] }) => {
+const buildConsolidatedResultsXlsx = async ({ titleReportLine, tests = [], students = [], notice = null }) => {
   if (!Array.isArray(tests) || tests.length === 0) {
     throw new Error("Consolidated export requires at least one selected test");
   }
@@ -258,6 +258,20 @@ const buildConsolidatedResultsXlsx = async ({ titleReportLine, tests = [], stude
       };
     }
   });
+
+  // Optional truncation notice row so a capped export is never silently short.
+  if (notice) {
+    const studentCount = Array.isArray(students) ? students.length : 0;
+    const noticeRow = sheet.getRow(5 + studentCount);
+    const noticeCell = noticeRow.getCell(1);
+    noticeCell.value = String(notice);
+    sheet.mergeCells(noticeRow.number, 1, noticeRow.number, totalColumns);
+    noticeCell.font = { bold: true, color: { argb: "FFB00020" } };
+    noticeCell.alignment = { horizontal: "left", vertical: "middle", wrapText: true };
+    for (let column = 1; column <= totalColumns; column += 1) {
+      noticeRow.getCell(column).border = THIN_BORDER;
+    }
+  }
 
   // Freeze the header block and the identity columns.
   sheet.views = [{ state: "frozen", xSplit: IDENTITY_COLUMN_COUNT, ySplit: 4 }];

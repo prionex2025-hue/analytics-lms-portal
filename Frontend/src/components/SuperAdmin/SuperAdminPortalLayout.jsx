@@ -3,7 +3,6 @@ import { Outlet } from "react-router-dom";
 import { useSelector } from "react-redux";
 import SuperAdminSidebar from "@/components/SuperAdmin/SuperAdminSidebar";
 import SuperAdminHeader from "@/components/SuperAdmin/SuperAdminHeader";
-import ImpersonationBanner from "@/components/SuperAdmin/ImpersonationBanner";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import useSuperAdminEscalationsRealtime from "@/hooks/useSuperAdminEscalationsRealtime";
 
@@ -41,7 +40,6 @@ export default function SuperAdminPortalLayout() {
         id="main-content"
         className={`min-w-0 transition-[padding] duration-200 motion-reduce:transition-none ${sidebarCollapsed ? "lg:pl-16" : "lg:pl-64"}`}
       >
-        <ImpersonationBanner />
         <SuperAdminHeader onOpenMobileSidebar={() => setMobileSidebarOpen(true)} />
         <div className="mx-auto w-full max-w-[1440px] min-w-0 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
           <Outlet />

@@ -60,11 +60,13 @@ const getEvents = asyncHandler(async (req, res) => {
 
   const payload = {
     data: events.map((event) => {
+      const { registrants: _privateRegistrations, ...publicEvent } = event;
       const registrants = Array.isArray(event.registrants) ? event.registrants : [];
       const isRegistered = registrants.some((item) => item.studentId === req.user.id);
-      const availableSpots = Math.max(Number(event.registrationLimit || 0) - registrants.length, 0);
+      const limit = Number(event.registrationLimit || 0);
+      const availableSpots = limit > 0 ? Math.max(limit - registrants.length, 0) : null;
       return {
-        ...event,
+        ...publicEvent,
         isRegistered,
         availableSpots,
       };

@@ -1,3 +1,4 @@
+const mongoose = require("mongoose");
 const models = require("../../models");
 const { getLeaderboard } = require("../../controllers/Students/leaderboard.controller");
 
@@ -29,51 +30,76 @@ const invoke = (handler, req) =>
     });
   });
 
+const buildRequest = (query = {}) => ({
+  query,
+  user: {
+    id: "student-high",
+    collegeId: "college-1",
+    departmentId: "dept-1",
+    batchIds: ["batch-1"],
+  },
+});
+
 describe("student leaderboard controller", () => {
+  let originalDb;
+
   beforeEach(() => {
     jest.clearAllMocks();
+    originalDb = mongoose.connection.db;
   });
 
-  it("sorts all scoped submissions by normalized score before paginating ranks", async () => {
-    const db = {
-      submission: {
-        findMany: jest.fn(async () => [
-          {
-            id: "recent-low",
-            score: 40,
-            timeSpentSeconds: 100,
-            submittedAt: new Date("2026-06-10T10:00:00.000Z"),
-            user: { id: "student-low", fullName: "Recent Low", studentId: "S-LOW" },
-            test: { id: "test-1", title: "Aptitude", subject: "Math", totalMarks: 100 },
-          },
-          {
-            id: "older-high",
-            score: 45,
-            timeSpentSeconds: 120,
-            submittedAt: new Date("2026-06-09T10:00:00.000Z"),
-            user: { id: "student-high", fullName: "Older High", studentId: "S-HIGH" },
-            test: { id: "test-2", title: "Coding", subject: "CS", totalMarks: 50 },
-          },
-        ]),
-      },
-    };
-    models.init.mockResolvedValue({ dbClient: db });
+  afterEach(() => {
+    mongoose.connection.db = originalDb;
+  });
 
-    const { res, payload } = await invoke(getLeaderboard, {
-      query: { page: "1", limit: "1" },
-      user: {
-        id: "student-high",
-        collegeId: "college-1",
-        departmentId: "dept-1",
-        batchIds: ["batch-1"],
-      },
-    });
+  it("ranks and paginates database-side instead of hydrating every submission", async () => {
+    // The aggregation returns the already-ranked, already-sliced page the
+    // pipeline produces: rank 1 is the older-but-higher-scoring attempt.
+    const row = {
+      _id: "submission-high",
+      userId: "student-high",
+      testId: "test-2",
+      score: 45,
+      accuracy: 90,
+      timeSpentSeconds: 120,
+      scorePercent: 90,
+      userDoc: { _id: "student-high", fullName: "Older High", studentId: "S-HIGH" },
+      testDoc: { _id: "test-2", title: "Coding", subject: "CS", totalMarks: 50, evaluationRule: null },
+    };
+    const aggregate = jest.fn(() => ({
+      toArray: async () => [{ stats: [{ total: 2 }], rows: [row] }],
+    }));
+    mongoose.connection.db = {
+      collection: jest.fn(() => ({ aggregate })),
+    };
+    models.init.mockResolvedValue({ dbClient: {} });
+
+    const { res, payload } = await invoke(getLeaderboard, buildRequest({ page: "1", limit: "1" }));
 
     expect(res.status).toHaveBeenCalledWith(200);
-    expect(db.submission.findMany).toHaveBeenCalledWith(expect.not.objectContaining({
-      skip: expect.any(Number),
-      take: expect.any(Number),
-    }));
+    expect(mongoose.connection.db.collection).toHaveBeenCalledWith("submission");
+    expect(aggregate).toHaveBeenCalledTimes(1);
+
+    // Pagination must be pushed into Mongo ($skip/$limit inside $facet) — the
+    // old path called findMany with no take and sorted/paginated in memory.
+    const [[pipeline]] = aggregate.mock.calls;
+    expect(pipeline).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        $facet: expect.objectContaining({
+          rows: [{ $skip: 0 }, { $limit: 1 }],
+        }),
+      }),
+    ]));
+    // Attempts are collapsed per (student, test) by the evaluation rule in the
+    // DB, not in Node.
+    expect(pipeline).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        $group: expect.objectContaining({
+          attempts: { $push: "$$ROOT" },
+        }),
+      }),
+    ]));
+
     expect(payload.pagination).toEqual({
       page: 1,
       limit: 1,
@@ -83,9 +109,41 @@ describe("student leaderboard controller", () => {
     expect(payload.data).toEqual([
       expect.objectContaining({
         rank: 1,
-        id: "older-high",
+        id: "submission-high",
+        userId: "student-high",
+        studentName: "Older High",
+        studentId: "S-HIGH",
+        testId: "test-2",
+        testName: "Coding",
+        subject: "CS",
         score: 90,
+        rawScore: 45,
+        totalMarks: 50,
+        percentage: 90,
+        accuracy: 90,
+        timeTakenSeconds: 120,
       }),
     ]);
+  });
+
+  it("returns an empty page when the aggregation yields no facet", async () => {
+    const aggregate = jest.fn(() => ({ toArray: async () => [] }));
+    mongoose.connection.db = {
+      collection: jest.fn(() => ({ aggregate })),
+    };
+    models.init.mockResolvedValue({ dbClient: {} });
+
+    const { res, payload } = await invoke(getLeaderboard, buildRequest());
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(payload).toEqual({
+      data: [],
+      pagination: {
+        page: 1,
+        limit: 50,
+        total: 0,
+        totalPages: 0,
+      },
+    });
   });
 });

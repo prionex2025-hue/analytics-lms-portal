@@ -10,24 +10,10 @@ clients:
 
 scrape_configs:
   - job_name: docker
-    docker_sd_configs:
-      - host: unix:///var/run/docker.sock
-        refresh_interval: 10s
-    relabel_configs:
-      - source_labels:
-          - __meta_docker_container_id
-        target_label: __path__
-        replacement: /var/lib/docker/containers/$1/$1-json.log
-      - source_labels:
-          - __meta_docker_container_name
-        regex: /(.+)
-        target_label: container
-      - source_labels:
-          - __meta_docker_container_label_com_docker_compose_service
-        target_label: compose_service
-      - source_labels:
-          - __meta_docker_container_label_com_docker_compose_project
-        target_label: compose_project
-      - source_labels:
-          - __meta_docker_container_log_stream
-        target_label: stream
+    static_configs:
+      - targets: [localhost]
+        labels:
+          job: docker
+          __path__: /var/lib/docker/containers/*/*-json.log
+    pipeline_stages:
+      - docker: {}

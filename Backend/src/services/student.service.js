@@ -131,9 +131,10 @@ async function createStudent(payload, collegeId, adminId) {
     },
   });
 
+  const { passwordHash: _hash, password: _password, ...publicStudent } = student;
   return {
-    ...student,
-    credentials: { identifier: student.email, studentId, password: plainPassword },
+    ...publicStudent,
+    credentials: { identifier: student.email, studentId },
   };
 }
 
@@ -289,7 +290,7 @@ async function bulkImportStudents(rows, collegeId, adminId) {
     }
 
     // Prepare record for insertion
-    const passwordHash = original.password ? bcrypt.hashSync(original.password, 10) : null;
+    const passwordHash = await bcrypt.hash(original.password || createStudentPassword(), 10);
     const mergedBatchIds = validated.batchId ? [validated.batchId] : [];
     toInsert.push({
       ...validated,

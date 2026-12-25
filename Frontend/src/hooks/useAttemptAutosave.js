@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
-import { useDispatch, useSelector } from "react-redux";
+import { useDispatch, useSelector, useStore } from "react-redux";
 import { clearSavedAnswerSnapshots, restoreDraftAnswers, saveAttemptAnswers, setSaveStatus } from "@/features/Students/testSlice";
 import { getAccessToken } from "@/services/httpClient";
+import { nextAnswerRevision } from "@/services/answerRevision";
 import { API_BASE_URL } from "@/services/runtimeConfig";
 
 // Drafts live in localStorage (NOT sessionStorage) so unsaved answers survive
@@ -78,16 +79,7 @@ const wait = (ms) => new Promise((resolve) => {
   window.setTimeout(resolve, ms);
 });
 
-export const useAttemptAutosave = () => {
-  const dispatch = useDispatch();
-  const debounceTimerRef = useRef(null);
-  const isFlushingRef = useRef(false);
-  const cooldownUntilRef = useRef(0);
-  const restoredAttemptRef = useRef(null);
-
-  const { attempt_id, test_id, answers, changed_answer_ids, question_order } = useSelector((state) => state.test);
-
-  const changedPayload = useMemo(() => {
+const pendingAnswers = ({ answers, changed_answer_ids }) => {
     return changed_answer_ids
       .map((questionId) => {
         const answer = answers[questionId] || {};
@@ -101,7 +93,19 @@ export const useAttemptAutosave = () => {
           marked_for_review: Boolean(answer.marked_for_review),
         };
       });
-  }, [answers, changed_answer_ids]);
+};
+
+export const useAttemptAutosave = () => {
+  const dispatch = useDispatch();
+  const debounceTimerRef = useRef(null);
+  const inFlight = useRef(null);
+  const store = useStore();
+  const cooldownUntilRef = useRef(0);
+  const restoredAttemptRef = useRef(null);
+
+  const { attempt_id, test_id, answers, changed_answer_ids, question_order } = useSelector((state) => state.test);
+
+  const changedPayload = useMemo(() => pendingAnswers({ answers, changed_answer_ids }), [answers, changed_answer_ids]);
 
   const changedPayloadRef = useRef(changedPayload);
   useEffect(() => {
@@ -114,65 +118,49 @@ export const useAttemptAutosave = () => {
   }, [attempt_id]);
 
   const flush = useCallback(async () => {
-    if (!attempt_id || !test_id || !changedPayload.length || isFlushingRef.current) {
-      return;
-    }
-
-    if (Date.now() < cooldownUntilRef.current) {
-      return;
-    }
-
-    writeDraftToStorage(changedPayload);
-
-    if (typeof navigator !== "undefined" && !navigator.onLine) {
-      dispatch(setSaveStatus("error"));
-      return;
-    }
-
-    isFlushingRef.current = true;
-    dispatch(setSaveStatus("saving"));
-
-    const retryDelays = [1500, 3000, 6000];
-
-    try {
-      let lastError = null;
-
-      for (let index = 0; index <= retryDelays.length; index += 1) {
-        try {
-          await dispatch(
-            saveAttemptAnswers({
-              attempt_id,
-              test_id,
-              changedAnswers: changedPayload,
-            })
-          ).unwrap();
-
-          dispatch(clearSavedAnswerSnapshots(changedPayload));
-          dispatch(setSaveStatus("saved"));
-          removeDraft(attempt_id);
-          isFlushingRef.current = false;
-          return;
-        } catch (error) {
-          lastError = error;
-          if (Number(error?.status) === 429) {
-            const retryAfterSeconds = Number(error?.retryAfterSeconds || 0);
-            const cooldownMs = retryAfterSeconds > 0 ? retryAfterSeconds * 1000 : 10_000;
-            cooldownUntilRef.current = Date.now() + cooldownMs;
-          }
-
-          if (index < retryDelays.length) {
-            await wait(retryDelays[index]);
+    if (inFlight.current) return inFlight.current;
+    const drain = async () => {
+      while (attempt_id && test_id && store.getState().test.attempt_id === attempt_id) {
+        const snapshot = pendingAnswers(store.getState().test);
+        if (!snapshot.length) return true;
+        writeDraftToStorage(snapshot);
+        if (!navigator.onLine || Date.now() < cooldownUntilRef.current) {
+          dispatch(setSaveStatus("error"));
+          return false;
+        }
+        dispatch(setSaveStatus("saving"));
+        for (let retry = 0; ; retry += 1) {
+          try {
+            await dispatch(saveAttemptAnswers({ attempt_id, test_id, changedAnswers: snapshot })).unwrap();
+            break;
+          } catch (error) {
+            if (error?.status === 429) {
+              cooldownUntilRef.current = Date.now() + (Number(error.retryAfterSeconds) || 10) * 1000;
+            }
+            if (retry >= 3 || !navigator.onLine || (error?.status && error.status < 500)) {
+              dispatch(setSaveStatus("error"));
+              return false;
+            }
+            await wait(1500 * 2 ** retry);
+            if (store.getState().test.attempt_id !== attempt_id) return false;
           }
         }
+        if (store.getState().test.attempt_id !== attempt_id) return false;
+        dispatch(clearSavedAnswerSnapshots(snapshot));
+        const remaining = pendingAnswers(store.getState().test);
+        changedPayloadRef.current = remaining;
+        if (remaining.length) writeDraftToStorage(remaining);
+        else {
+          removeDraft(attempt_id);
+          dispatch(setSaveStatus("saved"));
+          return true;
+        }
       }
-
-      throw lastError || new Error("Autosave failed");
-    } catch {
-      writeDraftToStorage(changedPayload);
-      dispatch(setSaveStatus("error"));
-      isFlushingRef.current = false;
-    }
-  }, [attempt_id, changedPayload, dispatch, test_id, writeDraftToStorage]);
+      return false;
+    };
+    inFlight.current = drain().finally(() => { inFlight.current = null; });
+    return inFlight.current;
+  }, [attempt_id, dispatch, store, test_id, writeDraftToStorage]);
 
   useEffect(() => {
     pruneStaleDrafts();
@@ -262,6 +250,7 @@ export const useAttemptAutosave = () => {
             body: JSON.stringify({
               submissionId: attempt_id,
               questionId: item.question_id,
+              revision: nextAnswerRevision(),
               selectedOption: item.selected_option ?? null,
               selectedOptions: item.selected_options ?? null,
               answerText: item.answer_text ?? null,
@@ -292,26 +281,7 @@ export const useAttemptAutosave = () => {
       return undefined;
     }
 
-    const onlineHandler = async () => {
-      const parsed = readDraft(attempt_id);
-
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        await dispatch(
-          saveAttemptAnswers({
-            attempt_id,
-            test_id,
-            changedAnswers: parsed,
-          })
-        ).unwrap()
-          .then(() => {
-            dispatch(clearSavedAnswerSnapshots(parsed));
-            removeDraft(attempt_id);
-          })
-          .catch(() => null);
-      }
-
-      flush();
-    };
+    const onlineHandler = () => { void flush(); };
 
     window.addEventListener("online", onlineHandler);
     return () => window.removeEventListener("online", onlineHandler);

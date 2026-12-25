@@ -9,8 +9,10 @@ const {
   getEligibilityDate,
   validateExpectedPassoutYear,
   promoteStudentToPassout,
+  reverseStudentFromPassout,
   runInTransaction,
 } = require("./student-lifecycle.service");
+const { toPublicStudent } = require("../utils/serializers");
 const { logger } = require("../utils/logger");
 
 const JOB_STATUS = Object.freeze({
@@ -110,7 +112,7 @@ const loadEligibleStudents = async ({ db, collegeId, departmentId, passoutYear, 
   ]);
 
   const data = await Promise.all(students.map(async (student) => ({
-    ...student,
+    ...toPublicStudent(student),
     expectedPassoutMonth: EXPECTED_PASSOUT_MONTH,
     eligibilityDate: getEligibilityDate(year).toISOString(),
     dependencies: await getStudentDependencies(db, student.id),
@@ -124,7 +126,7 @@ const loadEligibleStudents = async ({ db, collegeId, departmentId, passoutYear, 
   };
 };
 
-const previewPassout = async ({ db, collegeId, departmentId, passoutYear, studentIds, batchId, batchIds, page, limit, now = new Date() }) => {
+const previewPassout = async ({ db, collegeId, departmentId, passoutYear, studentIds, batchId, batchIds, scopeType = "INDIVIDUAL", page, limit, now = new Date() }) => {
   const result = await loadEligibleStudents({ db, collegeId, departmentId, passoutYear, studentIds, batchId, batchIds, page, limit });
   const eligibleDate = new Date(result.eligibilityDate);
   const beforeScheduledDate = now < eligibleDate;
@@ -136,6 +138,7 @@ const previewPassout = async ({ db, collegeId, departmentId, passoutYear, studen
 
   return {
     ...result,
+    previewHash: buildIdempotencyKey({ collegeId, departmentId, passoutYear: result.passoutYear, scopeType, studentIds, batchIds: uniqueIds([...(batchIds || []), ...(scopeType === "BATCH" ? [batchId] : [])]) }),
     beforeScheduledDate,
     policy: { scheduledPromotionRequiresApproval: true, inProgressAttemptPolicy: "SKIP" },
     exceptions: {
@@ -236,7 +239,8 @@ const processPassoutJob = async (jobId) => {
               passoutYear: job.passoutYear,
               passoutCohortId: null,
               actorId: job.initiatedBy,
-              actorType: "ADMIN",
+              actorType: job.initiatedByType || "ADMIN",
+              reason: job.reason || "PASSOUT",
               now,
             });
             if (!promotion.ok) {
@@ -245,6 +249,25 @@ const processPassoutJob = async (jobId) => {
               continue;
             }
             successStudentIds.push(studentId);
+
+            try {
+              await createAuditLog({
+                action: "STUDENT_PASSOUT_PROMOTED",
+                targetType: "STUDENT",
+                targetId: studentId,
+                collegeId: job.collegeId,
+                adminId: job.initiatedByType === "ADMIN" ? job.initiatedBy : null,
+                superAdminId: job.initiatedByType === "SUPER_ADMIN" ? job.initiatedBy : null,
+                afterState: {
+                  studentStatus: STUDENT_STATUS.PASSOUT,
+                  passoutYear: job.passoutYear,
+                  operationId: job.id,
+                  reason: job.reason || "PASSOUT",
+                },
+              });
+            } catch (auditError) {
+              logger.error("passout.student_audit_failed", { jobId, studentId, message: auditError?.message || String(auditError) });
+            }
           } catch (error) {
             failedStudentIds.push(studentId);
             failures.push({ studentId, message: error?.message || "Promotion failed" });
@@ -264,14 +287,19 @@ const processPassoutJob = async (jobId) => {
       const affectedBatchIds = uniqueIds(candidates.flatMap(getBatchIds));
       const archivedBatches = [];
       const archiveErrors = [];
-      for (const batchId of affectedBatchIds) {
-        try {
-          const outcome = await archiveBatchIfSafe({ db, batchId, collegeId: job.collegeId, actorId: job.initiatedBy, now: new Date() });
-          if (outcome.archived) archivedBatches.push(batchId);
-        } catch (error) {
-          // A batch that stayed active must not be lost: surface it on the job so
-          // an operator can see exactly which batches need attention.
-          archiveErrors.push({ batchId, message: error?.message || "Batch archival failed" });
+      // Batch archival is intentionally opt-in. Passout Records changes the
+      // student lifecycle; it must not silently change batch/test visibility as
+      // an unrelated side effect.
+      if (job.policy?.archiveBatches === true) {
+        for (const batchId of affectedBatchIds) {
+          try {
+            const outcome = await archiveBatchIfSafe({ db, batchId, collegeId: job.collegeId, actorId: job.initiatedBy, now: new Date() });
+            if (outcome.archived) archivedBatches.push(batchId);
+          } catch (error) {
+            // A batch that stayed active must not be lost: surface it on the job so
+            // an operator can see exactly which batches need attention.
+            archiveErrors.push({ batchId, message: error?.message || "Batch archival failed" });
+          }
         }
       }
 
@@ -291,13 +319,21 @@ const processPassoutJob = async (jobId) => {
         archiveErrors,
         progress: { processed: total, total, percent: 100 },
       } });
-      await createAuditLog({ action: "PASSOUT_JOB_COMPLETED", targetType: "PASSOUT_JOB", targetId: jobId, collegeId: job.collegeId, adminId: job.initiatedBy, afterState: { status: finalStatus, passoutYear: job.passoutYear, promoted: successStudentIds.length, skipped: skippedStudentIds.length, failed: failedStudentIds.length, archivedBatches: archivedBatches.length, archiveErrors: archiveErrors.length } });
+      await createAuditLog({
+        action: "PASSOUT_JOB_COMPLETED",
+        targetType: "PASSOUT_JOB",
+        targetId: jobId,
+        collegeId: job.collegeId,
+        adminId: job.initiatedByType === "ADMIN" ? job.initiatedBy : null,
+        superAdminId: job.initiatedByType === "SUPER_ADMIN" ? job.initiatedBy : null,
+        afterState: { status: finalStatus, passoutYear: job.passoutYear, promoted: successStudentIds.length, skipped: skippedStudentIds.length, failed: failedStudentIds.length, archivedBatches: archivedBatches.length, archiveErrors: archiveErrors.length },
+      });
       return completed;
     },
   });
 };
 
-const createPassoutJob = async ({ db, collegeId, departmentId, passoutYear: rawYear, scopeType = "INDIVIDUAL", studentIds = [], batchIds = [], initiatedBy, reason, confirmed = false, inProgressAttemptPolicy = "SKIP", automatic = false, retryOf = null }) => {
+const createPassoutJob = async ({ db, collegeId, departmentId, passoutYear: rawYear, scopeType = "INDIVIDUAL", studentIds = [], batchIds = [], initiatedBy, initiatedByType = "ADMIN", reason, confirmed = false, previewHash = null, inProgressAttemptPolicy = "SKIP", automatic = false, retryOf = null }) => {
   const passoutYear = validateExpectedPassoutYear(rawYear);
   const normalizedStudentIds = uniqueIds(studentIds);
   const normalizedBatchIds = uniqueIds(batchIds);
@@ -306,6 +342,13 @@ const createPassoutJob = async ({ db, collegeId, departmentId, passoutYear: rawY
   if (!["INDIVIDUAL", "BATCH", "YEAR"].includes(scopeType)) throw new ApiError(422, "Invalid passout promotion scope", null, "INVALID_PASSOUT_SCOPE");
   if (scopeType === "INDIVIDUAL" && normalizedStudentIds.length === 0) throw new ApiError(422, "Select at least one eligible student");
   if (scopeType === "BATCH" && normalizedBatchIds.length === 0) throw new ApiError(422, "Select at least one eligible batch");
+
+  if (previewHash) {
+    const expectedPreviewHash = buildIdempotencyKey({ collegeId, departmentId, passoutYear, scopeType, studentIds: normalizedStudentIds, batchIds: normalizedBatchIds });
+    if (previewHash !== expectedPreviewHash) {
+      throw new ApiError(409, "The promotion preview is stale. Preview the current selection again.", null, "PASSOUT_PREVIEW_STALE");
+    }
+  }
 
   const idempotencyKey = buildIdempotencyKey({ collegeId, departmentId, passoutYear, scopeType, studentIds: normalizedStudentIds, batchIds: normalizedBatchIds, retryOf });
   const existing = await db.passoutJob.findFirst({ where: { idempotencyKey } });
@@ -322,13 +365,23 @@ const createPassoutJob = async ({ db, collegeId, departmentId, passoutYear: rawY
     selectedStudentIds: normalizedStudentIds,
     selectedBatchIds: normalizedBatchIds,
     initiatedBy,
+    initiatedByType,
     reason: String(reason || "").trim().slice(0, 500) || null,
     status: automatic ? JOB_STATUS.AWAITING_APPROVAL : JOB_STATUS.QUEUED,
-    policy: { inProgressAttemptPolicy: policy, automatic: Boolean(automatic), approvalRequired: Boolean(automatic) },
+    policy: { inProgressAttemptPolicy: policy, automatic: Boolean(automatic), approvalRequired: Boolean(automatic), archiveBatches: false },
     progress: { processed: 0, total: 0, percent: 0 },
     retryOf: retryOf || null,
+    previewHash: previewHash || null,
   } });
-  await createAuditLog({ action: "PASSOUT_JOB_CREATED", targetType: "PASSOUT_JOB", targetId: job.id, collegeId, adminId: initiatedBy, afterState: { passoutYear, scopeType, selectedStudentCount: normalizedStudentIds.length, selectedBatchCount: normalizedBatchIds.length, automatic: Boolean(automatic) } });
+  await createAuditLog({
+    action: "PASSOUT_JOB_CREATED",
+    targetType: "PASSOUT_JOB",
+    targetId: job.id,
+    collegeId,
+    adminId: initiatedByType === "ADMIN" ? initiatedBy : null,
+    superAdminId: initiatedByType === "SUPER_ADMIN" ? initiatedBy : null,
+    afterState: { passoutYear, scopeType, selectedStudentCount: normalizedStudentIds.length, selectedBatchCount: normalizedBatchIds.length, automatic: Boolean(automatic), reason: job.reason || null },
+  });
   if (!automatic) schedulePassoutJob(job.id);
   return { job, reused: false };
 };
@@ -338,7 +391,7 @@ const createPassoutJob = async ({ db, collegeId, departmentId, passoutYear: rawY
  * `env.passout.approvalRequired` is on). Until this existed the job sat in
  * AWAITING_APPROVAL forever with no way to run it — a dead end.
  */
-const approvePassoutJob = async ({ db, jobId, collegeId, actorId, reason = null }) => {
+const approvePassoutJob = async ({ db, jobId, collegeId, actorId, actorType = "ADMIN", reason = null }) => {
   const job = await db.passoutJob.findFirst({ where: { id: jobId, collegeId } });
   if (!job) throw new ApiError(404, "Passout job not found");
   if (job.status !== JOB_STATUS.AWAITING_APPROVAL) {
@@ -352,7 +405,7 @@ const approvePassoutJob = async ({ db, jobId, collegeId, actorId, reason = null 
     approvedAt: new Date(),
     approvalReason: reason ? String(reason).trim().slice(0, 500) : null,
   } });
-  await createAuditLog({ action: "PASSOUT_JOB_APPROVED", targetType: "PASSOUT_JOB", targetId: jobId, collegeId, adminId: actorId, afterState: { status: JOB_STATUS.QUEUED, passoutYear: job.passoutYear } });
+  await createAuditLog({ action: "PASSOUT_JOB_APPROVED", targetType: "PASSOUT_JOB", targetId: jobId, collegeId, adminId: actorType === "ADMIN" ? actorId : null, superAdminId: actorType === "SUPER_ADMIN" ? actorId : null, afterState: { status: JOB_STATUS.QUEUED, passoutYear: job.passoutYear } });
   schedulePassoutJob(jobId);
   return approved;
 };
@@ -361,7 +414,7 @@ const approvePassoutJob = async ({ db, jobId, collegeId, actorId, reason = null 
  * Reject an `AWAITING_APPROVAL` job. It becomes terminal (REJECTED) and is not
  * processed; a later eligibility sweep may create a fresh job.
  */
-const rejectPassoutJob = async ({ db, jobId, collegeId, actorId, reason = null }) => {
+const rejectPassoutJob = async ({ db, jobId, collegeId, actorId, actorType = "ADMIN", reason = null }) => {
   const job = await db.passoutJob.findFirst({ where: { id: jobId, collegeId } });
   if (!job) throw new ApiError(404, "Passout job not found");
   if (job.status !== JOB_STATUS.AWAITING_APPROVAL) {
@@ -374,7 +427,7 @@ const rejectPassoutJob = async ({ db, jobId, collegeId, actorId, reason = null }
     rejectedAt: new Date(),
     rejectionReason: reason ? String(reason).trim().slice(0, 500) : null,
   } });
-  await createAuditLog({ action: "PASSOUT_JOB_REJECTED", targetType: "PASSOUT_JOB", targetId: jobId, collegeId, adminId: actorId, afterState: { status: JOB_STATUS.REJECTED, passoutYear: job.passoutYear } });
+  await createAuditLog({ action: "PASSOUT_JOB_REJECTED", targetType: "PASSOUT_JOB", targetId: jobId, collegeId, adminId: actorType === "ADMIN" ? actorId : null, superAdminId: actorType === "SUPER_ADMIN" ? actorId : null, afterState: { status: JOB_STATUS.REJECTED, passoutYear: job.passoutYear } });
   return rejected;
 };
 
@@ -406,11 +459,60 @@ const recoverStuckPassoutJobs = async ({ db, now = new Date(), staleMs = STUCK_J
   return { scanned: stuck.length, recovered };
 };
 
-const retryPassoutJob = async ({ db, jobId, collegeId, initiatedBy }) => {
+// Manual jobs are dispatched immediately, but the API process may terminate
+// between job creation and dispatch. A periodic sweep rescues old QUEUED jobs
+// so the durable job record, rather than the web process lifetime, is the
+// source of truth for completion.
+const recoverQueuedPassoutJobs = async ({ db, now = new Date(), staleMs = 60 * 1000, limit = 20 } = {}) => {
+  const threshold = new Date(now.getTime() - Math.max(0, Number(staleMs) || 0));
+  const queued = await db.passoutJob.findMany({
+    where: { status: JOB_STATUS.QUEUED, createdAt: { lt: threshold } },
+    orderBy: { createdAt: "asc" },
+    take: limit,
+  });
+  for (const job of queued) schedulePassoutJob(job.id);
+  return { scanned: queued.length, recovered: queued.map((job) => job.id) };
+};
+
+const retryPassoutJob = async ({ db, jobId, collegeId, initiatedBy, initiatedByType = "ADMIN" }) => {
   const original = await db.passoutJob.findFirst({ where: { id: jobId, collegeId } });
   if (!original) throw new ApiError(404, "Passout job not found");
   if (!Array.isArray(original.failedStudentIds) || original.failedStudentIds.length === 0) throw new ApiError(409, "Passout job has no failed records to retry");
-  return createPassoutJob({ db, collegeId, departmentId: original.departmentId, passoutYear: original.passoutYear, scopeType: "INDIVIDUAL", studentIds: original.failedStudentIds, initiatedBy, reason: `Retry of ${original.id}`, confirmed: true, inProgressAttemptPolicy: original.policy?.inProgressAttemptPolicy || "SKIP", retryOf: original.id });
+  return createPassoutJob({ db, collegeId, departmentId: original.departmentId, passoutYear: original.passoutYear, scopeType: "INDIVIDUAL", studentIds: original.failedStudentIds, initiatedBy, initiatedByType, reason: `Retry of ${original.id}`, confirmed: true, inProgressAttemptPolicy: original.policy?.inProgressAttemptPolicy || "SKIP", retryOf: original.id });
+};
+
+const reversePassoutStudents = async ({ db, collegeId, studentIds = [], actorId, actorType = "SUPER_ADMIN", reason }) => {
+  const ids = uniqueIds(studentIds);
+  if (ids.length === 0) throw new ApiError(422, "Select at least one passout student");
+
+  const results = { reversedStudentIds: [], skippedStudentIds: [], failures: [] };
+  for (const studentId of ids) {
+    try {
+      const result = await reverseStudentFromPassout({ db, studentId, collegeId, actorId, actorType, reason });
+      if (result.ok) {
+        results.reversedStudentIds.push(studentId);
+        try {
+          await createAuditLog({
+            action: "STUDENT_PASSOUT_REVERSED",
+            targetType: "STUDENT",
+            targetId: studentId,
+            collegeId,
+            adminId: actorType === "ADMIN" ? actorId : null,
+            superAdminId: actorType === "SUPER_ADMIN" ? actorId : null,
+            beforeState: { studentStatus: STUDENT_STATUS.PASSOUT },
+            afterState: { studentStatus: STUDENT_STATUS.ACTIVE, reason: reason || "PASSOUT_REVERSED" },
+          });
+        } catch (auditError) {
+          logger.error("passout.reversal_audit_failed", { studentId, message: auditError?.message || String(auditError) });
+        }
+      } else {
+        results.skippedStudentIds.push(studentId);
+      }
+    } catch (error) {
+      results.failures.push({ studentId, message: error?.message || "Reversal failed" });
+    }
+  }
+  return results;
 };
 
 module.exports = {
@@ -427,5 +529,7 @@ module.exports = {
   approvePassoutJob,
   rejectPassoutJob,
   recoverStuckPassoutJobs,
+  recoverQueuedPassoutJobs,
   archiveBatchIfSafe,
+  reversePassoutStudents,
 };

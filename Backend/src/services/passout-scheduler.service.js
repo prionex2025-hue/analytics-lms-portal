@@ -1,6 +1,6 @@
 const env = require("../config/env");
 const { withRedisLock } = require("./redis-lock.service");
-const { createPassoutJob, processPassoutJob, recoverStuckPassoutJobs } = require("./passout.service");
+const { createPassoutJob, processPassoutJob, recoverStuckPassoutJobs, recoverQueuedPassoutJobs } = require("./passout.service");
 
 const LOCK_KEY = "lock:passout-eligibility-sweep";
 let timer = null;
@@ -9,6 +9,7 @@ const sweepPassoutEligibility = async ({ db, now = new Date() } = {}) => {
   // First, rescue any run abandoned mid-flight (worker crash / deploy). Recovery
   // is idempotent, so this is safe to run every sweep.
   const recovery = await recoverStuckPassoutJobs({ db, now });
+  const queuedRecovery = await recoverQueuedPassoutJobs({ db, now });
 
   const currentYear = now.getUTCFullYear();
   const candidates = await db.student.findMany({
@@ -40,6 +41,7 @@ const sweepPassoutEligibility = async ({ db, now = new Date() } = {}) => {
       scopeType: "YEAR",
       studentIds: group.studentIds,
       initiatedBy: null,
+      initiatedByType: "SYSTEM",
       reason: "Scheduled March passout eligibility check",
       confirmed: !env.passout.approvalRequired,
       automatic: env.passout.approvalRequired,
@@ -48,7 +50,7 @@ const sweepPassoutEligibility = async ({ db, now = new Date() } = {}) => {
     jobs.push(result.job);
     if (!env.passout.approvalRequired) await processPassoutJob(result.job.id);
   }
-  return { groups: groups.size, jobs, recovered: recovery.recovered.length };
+  return { groups: groups.size, jobs, recovered: recovery.recovered.length + queuedRecovery.recovered.length };
 };
 
 const startPassoutEligibilitySweep = ({ getDb, intervalMs = env.passout.sweepIntervalMs } = {}) => {

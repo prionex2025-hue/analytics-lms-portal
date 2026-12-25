@@ -149,17 +149,55 @@ const getCollege = asyncHandler(async (req, res) => {
   res.status(200).json(enrichedCollege);
 });
 
+const normalizeCollegeStatus = (college = {}) => {
+  if (college.status) return String(college.status).toUpperCase();
+  return college.isActive === false ? "INACTIVE" : "ACTIVE";
+};
+
+const normalizeCollegePayload = (body = {}, { partial = false } = {}) => {
+  const payload = {};
+  const assign = (key, value) => {
+    if (value !== undefined) payload[key] = value;
+  };
+  assign("name", body.name);
+  assign("code", body.code ? String(body.code).trim().toUpperCase() : body.code);
+  assign("location", body.location ?? (partial ? undefined : null));
+  assign("institutionType", body.institutionType ?? (partial ? undefined : null));
+  assign("affiliatedUniversity", body.affiliatedUniversity ?? (partial ? undefined : null));
+  assign("officialEmail", body.officialEmail ?? (partial ? undefined : null));
+  assign("officialPhone", body.officialPhone ?? (partial ? undefined : null));
+  assign("website", body.website ?? (partial ? undefined : null));
+  assign("logoUrl", body.logoUrl ?? (partial ? undefined : null));
+  assign("address", body.address ?? (partial ? undefined : null));
+  assign("timezone", body.timezone ?? (partial ? undefined : "Asia/Kolkata"));
+  assign("academicCalendarConfig", body.academicCalendarConfig ?? (partial ? undefined : null));
+  assign("maxStudentCapacity", body.maxStudentCapacity ?? (partial ? undefined : null));
+  assign("featurePermissions", body.featurePermissions ?? (partial ? undefined : {}));
+  if (body.status !== undefined) {
+    payload.status = String(body.status).toUpperCase();
+    payload.isActive = payload.status === "ACTIVE";
+  } else if (body.isActive !== undefined) {
+    payload.isActive = Boolean(body.isActive);
+    payload.status = payload.isActive ? "ACTIVE" : "INACTIVE";
+  } else if (!partial) {
+    payload.status = "ACTIVE";
+    payload.isActive = true;
+  }
+  return payload;
+};
+
 const createCollege = asyncHandler(async (req, res) => {
   const m = await models.init();
   const College = m.dbClient.college;
+  const existing = await College.findFirst({ where: { code: { equals: String(req.body.code || "").trim().toUpperCase(), mode: "insensitive" } } });
+  if (existing) {
+    throw new ApiError(409, "College code already exists");
+  }
 
   const college = await College.create({
     data: {
-      name: req.body.name,
-      code: req.body.code,
-      location: req.body.location || null,
+      ...normalizeCollegePayload(req.body),
       collegeAdminId: null,
-      isActive: true,
     },
   });
 
@@ -186,8 +224,9 @@ const updateCollege = asyncHandler(async (req, res) => {
     throw new ApiError(404, "College not found");
   }
 
-  if (req.body.isActive === false) {
-    const expectedConfirmation = `SUSPEND ${existing.code || existing.id}`;
+  const requestedStatus = req.body.status ? String(req.body.status).toUpperCase() : (req.body.isActive === false ? "INACTIVE" : null);
+  if (requestedStatus && ["SUSPENDED", "ARCHIVED", "INACTIVE"].includes(requestedStatus)) {
+    const expectedConfirmation = `${requestedStatus} ${existing.code || existing.id}`;
     if (req.body?.confirmationText !== expectedConfirmation) {
       throw new ApiError(400, `Typed acknowledgment mismatch. Expected: ${expectedConfirmation}`);
     }
@@ -256,17 +295,23 @@ const updateCollege = asyncHandler(async (req, res) => {
     }
   }
 
+  const updateData = normalizeCollegePayload(req.body, { partial: true });
+  if (hasCollegeAdminAssignment) {
+    updateData.collegeAdminId = assignedCollegeAdminId;
+  }
+  if (updateData.code && String(updateData.code).toUpperCase() !== String(existing.code || "").toUpperCase()) {
+    const duplicate = await College.findFirst({ where: { code: { equals: updateData.code, mode: "insensitive" }, NOT: { id: collegeId } } });
+    if (duplicate) {
+      throw new ApiError(409, "College code already exists");
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(updateData, "isActive")) {
+    updateData.deletedAt = updateData.isActive ? null : new Date();
+  }
+
   const college = await College.update({
     where: { id: collegeId },
-    data: {
-      ...(req.body.name !== undefined ? { name: req.body.name } : {}),
-      ...(req.body.code !== undefined ? { code: req.body.code } : {}),
-      ...(req.body.location !== undefined ? { location: req.body.location } : {}),
-      ...(req.body.isActive !== undefined ? { isActive: req.body.isActive } : {}),
-      ...(req.body.isActive === false ? { deletedAt: new Date() } : {}),
-      ...(req.body.isActive === true ? { deletedAt: null } : {}),
-      ...(hasCollegeAdminAssignment ? { collegeAdminId: assignedCollegeAdminId } : {}),
-    },
+    data: updateData,
   });
 
   const [enrichedCollege] = await hydrateCollegeAdminSummary({

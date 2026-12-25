@@ -98,6 +98,7 @@ describe("super-admin auth refresh", () => {
 
     expect(res.status).toHaveBeenCalledWith(200);
     expect(payload.accessToken).toBe("new-super-access-token");
+    expect(payload.keepLoggedIn).toBe(false);
     expect(payload).not.toHaveProperty("refreshToken");
     expect(payload.superAdmin).toEqual(expect.objectContaining({
       id: "super-1",
@@ -158,6 +159,7 @@ describe("super-admin auth refresh", () => {
     });
 
     verifyRefreshToken.mockImplementation((token) => ({
+      type: "refresh",
       sub: "super-1",
       role: "SUPER_ADMIN",
       exp: Math.floor(Date.now() / 1000) + (token === "rotated-super-refresh-token" ? 7200 : 3600),
@@ -171,6 +173,7 @@ describe("super-admin auth refresh", () => {
     expect(res.status).toHaveBeenCalledWith(200);
     expect(payload).toEqual({
       accessToken: "new-super-access-token",
+      keepLoggedIn: true,
       sessionId: "session-2",
     });
     expect(payload).not.toHaveProperty("refreshToken");

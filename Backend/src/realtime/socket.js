@@ -9,6 +9,7 @@ const { verifyAccessToken } = require("../utils/token");
 const env = require("../config/env");
 const { isAccessTokenRevoked } = require("../services/access-token-revocation.service");
 const { canStudentAuthenticate } = require("../services/student-lifecycle.service");
+const { evaluateTenantAccess, ACTIONS } = require("../services/tenant-access.service");
 const { consumeRateLimit, releaseRateLimit } = require("../middleware/rate-limit");
 const { getSocketClientIp } = require("../utils/socket-client-ip");
 
@@ -283,6 +284,19 @@ const initSocket = (httpServer, frontendOrigins) => {
         return rejectHandshake(next, "Unauthorized");
       }
       socket.data.user = await loadSocketPrincipal(principal);
+      const socketUser = socket.data.user;
+      if (socketUser.collegeId) {
+        const access = await evaluateTenantAccess({
+          db,
+          collegeId: socketUser.collegeId,
+          departmentId: isCollegeAdminRole(socketUser.role) ? null : socketUser.departmentId,
+          principalType: socketUser.role === ROLES.STUDENT ? "STUDENT" : "ADMIN",
+          action: ACTIONS.READ,
+        });
+        if (!access.allowed) {
+          return rejectHandshake(next, "Institution access unavailable");
+        }
+      }
 
       // Authenticated: this handshake is not a failure.
       await releaseRateLimit(failureQuota);

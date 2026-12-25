@@ -16,6 +16,7 @@ const {
 } = require("../../schemas/Admin/admin-tests.schema");
 const { testAssignBatchSchema, testAssignDepartmentSchema } = require("../../schemas/Admin/admin-core.schema");
 const {
+	previewTestAudience,
 	createTest,
 	getTests,
 	getTestById,
@@ -104,6 +105,13 @@ router.get(
 	requireAnyPermission("edit_test", "manage_questions", "view_tests"),
 	requireSameDepartment("departmentId"),
 	getTests
+);
+router.post(
+	"/audience-preview",
+	authenticatePlatformAdmin,
+	adminTestListLimiter,
+	requireAnyPermission("edit_test", "manage_questions", "view_tests"),
+	previewTestAudience
 );
 router.get(
 	"/:testId/share-link",

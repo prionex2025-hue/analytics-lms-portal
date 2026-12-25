@@ -6,18 +6,27 @@ const initialState = {
   loading: false,
   initialized: false,
   error: null,
+  keepLoggedIn: false,
 };
 
 export const loginSuperAdmin = createAsyncThunk("superAdminAuth/login", async (payload) => {
   const data = await superAdminApi.login(payload);
   superAdminTokenStorage.setTokens({
     accessToken: data.accessToken,
+    keepLoggedIn: data.keepLoggedIn,
   });
-  return data.superAdmin;
+  return {
+    superAdmin: data.superAdmin,
+    keepLoggedIn: superAdminTokenStorage.getKeepLoggedIn(),
+  };
 });
 
 export const fetchCurrentSuperAdmin = createAsyncThunk("superAdminAuth/me", async () => {
-  return superAdminApi.me();
+  const superAdmin = await superAdminApi.me();
+  return {
+    superAdmin,
+    keepLoggedIn: superAdminTokenStorage.getKeepLoggedIn(),
+  };
 });
 
 export const logoutSuperAdmin = createAsyncThunk("superAdminAuth/logout", async () => {
@@ -33,6 +42,13 @@ const superAdminAuthSlice = createSlice({
     markSuperAdminInitialized: (state) => {
       state.initialized = true;
     },
+    superAdminSessionExpired: (state) => {
+      state.superAdmin = null;
+      state.keepLoggedIn = false;
+      state.initialized = true;
+      state.loading = false;
+      state.error = null;
+    },
   },
   extraReducers: (builder) => {
     builder
@@ -42,26 +58,30 @@ const superAdminAuthSlice = createSlice({
       })
       .addCase(loginSuperAdmin.fulfilled, (state, action) => {
         state.loading = false;
-        state.superAdmin = action.payload;
+        state.superAdmin = action.payload.superAdmin;
+        state.keepLoggedIn = action.payload.keepLoggedIn;
       })
       .addCase(loginSuperAdmin.rejected, (state, action) => {
         state.loading = false;
         state.error = action.error.message;
       })
       .addCase(fetchCurrentSuperAdmin.fulfilled, (state, action) => {
-        state.superAdmin = action.payload;
+        state.superAdmin = action.payload.superAdmin;
+        state.keepLoggedIn = action.payload.keepLoggedIn;
         state.initialized = true;
       })
       .addCase(fetchCurrentSuperAdmin.rejected, (state) => {
         state.superAdmin = null;
+        state.keepLoggedIn = false;
         state.initialized = true;
       })
       .addCase(logoutSuperAdmin.fulfilled, (state) => {
         state.superAdmin = null;
+        state.keepLoggedIn = false;
       });
   },
 });
 
-export const { markSuperAdminInitialized } = superAdminAuthSlice.actions;
+export const { markSuperAdminInitialized, superAdminSessionExpired } = superAdminAuthSlice.actions;
 
 export default superAdminAuthSlice.reducer;

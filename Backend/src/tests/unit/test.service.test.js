@@ -149,8 +149,8 @@ describe("test service scoring", () => {
         submission: {
           findUnique: jest
             .fn()
-            .mockResolvedValueOnce(scoreSubmission)
             .mockResolvedValueOnce(existingSubmission)
+            .mockResolvedValueOnce(scoreSubmission)
             .mockResolvedValueOnce(completedSubmission),
           updateMany,
         },
@@ -206,8 +206,8 @@ describe("test service scoring", () => {
         submission: {
           findUnique: jest
             .fn()
-            .mockResolvedValueOnce(scoreSubmission)
             .mockResolvedValueOnce(existingSubmission)
+            .mockResolvedValueOnce(scoreSubmission)
             .mockResolvedValueOnce({ ...existingSubmission, status: "AUTO_SUBMITTED" }),
           updateMany,
         },

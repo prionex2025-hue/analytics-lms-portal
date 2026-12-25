@@ -47,6 +47,9 @@ const pruneMemoryCache = () => {
  * Get a cached user profile. Returns null on miss.
  */
 const getCachedUser = async (role, userId) => {
+  // A reset/deactivation can race a cache fill on any replica. Authorize
+  // against the current principal until a versioned cache is available.
+  if (isProduction()) return null;
   if (!userId) return null;
 
   const key = buildKey(role, userId);
@@ -81,6 +84,7 @@ const getCachedUser = async (role, userId) => {
  * Cache a user profile after DB lookup.
  */
 const setCachedUser = async (role, userId, user) => {
+  if (isProduction()) return;
   if (!userId || !user) return;
 
   const key = buildKey(role, userId);

@@ -159,6 +159,7 @@ describe("buildInstitutionReportPayload (Admin/College shared core) module analy
     },
     question: { findMany: jest.fn(async () => []) },
     answer: { findMany: jest.fn(async () => []) },
+    violation: { findMany: jest.fn(async () => []) },
   });
 
   const buildPayload = (db, { filters } = {}) =>

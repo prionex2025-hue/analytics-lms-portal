@@ -1,3 +1,4 @@
+const { reportSubmissions, reportEnd, boundedRows } = require("./report-limits");
 const models = require("../models");
 const { logger } = require("../utils/logger");
 const env = require("../config/env");
@@ -18,6 +19,7 @@ const {
   REPORT_INCOMPLETE_INCLUDE,
 } = require("./admin-department-report.service");
 const { aggregateModulePerformance } = require("./report-analytics-aggregation.service");
+const { isTerminalJobFailure, finishFailure, retryOrFail } = require("./report-queue-failure.service");
 
 let Queue = null;
 let Worker = null;
@@ -67,7 +69,7 @@ const buildSubmissionDateFilter = (filters = {}) => {
     range.gte = new Date(filters.dateFrom);
   }
   if (filters.dateTo) {
-    range.lte = new Date(filters.dateTo);
+    range.lte = reportEnd(filters.dateTo);
   }
   return Object.keys(range).length > 0 ? range : null;
 };
@@ -136,7 +138,7 @@ const buildDepartmentAcademicPayload = async (db, filters = {}, job = {}) => {
       where: { ...(collegeId ? { collegeId } : {}), ...(departmentId ? { id: departmentId } : {}) },
       select: { id: true, name: true },
     }),
-    db.student.findMany({
+    boundedRows(db.student, {
       where: {
         ...(collegeId ? { collegeId } : {}),
         ...studentLifecycleWhere,
@@ -147,7 +149,7 @@ const buildDepartmentAcademicPayload = async (db, filters = {}, job = {}) => {
         batch: { select: { name: true, year: true, academicYear: true } },
       },
     }),
-    db.submission.findMany({
+    reportSubmissions(db, {
       where: buildSubmittedSubmissionWhere(filters, {
         ...(collegeId ? { collegeId } : {}),
         ...(filters.testId ? { testId: filters.testId } : {}),
@@ -155,7 +157,7 @@ const buildDepartmentAcademicPayload = async (db, filters = {}, job = {}) => {
       }),
       include: REPORT_SUBMISSION_INCLUDE,
     }),
-    db.submission.findMany({
+    reportSubmissions(db, {
       where: {
         ...(collegeId ? { collegeId } : {}),
         ...(filters.testId ? { testId: filters.testId } : {}),
@@ -222,26 +224,34 @@ if (Queue && redisClient && queueConnection) {
   });
 
   // Consumer: only worker-enabled replicas process jobs.
+  superReportQueue.on?.("error", () => logger.error("report.queue_error"));
   if (workerEnabled) {
     superReportWorker = new Worker(
       "super-admin-report-jobs",
       async (job) => {
-        await processSuperReportSynchronously(job.data.reportJobId);
+        await processSuperReportSynchronously(job.data.reportJobId, { throwOnFailure: true });
       },
       {
         connection: queueConnection,
-        concurrency: 8,
+        concurrency: 1,
+        maxStalledCount: 2,
       }
     );
 
-    superReportWorker.on("failed", (job, error) => {
-      // Internal error text (driver/Puppeteer messages, paths) stays in the logs.
-      logger.error("report.super_report_failed", { reportJobId: job?.data?.reportJobId, reason: error?.message });
+    const onFailure = async (job, error) => {
+      const reportJobId = job?.data?.reportJobId;
+      if (!reportJobId || (!isTerminalJobFailure(job) && error?.name !== "UnrecoverableError" &&
+          await job.getState() !== "failed")) return;
+      const db = await getDbClient();
+      const failed = await finishFailure(db.superReportJob, reportJobId);
+      if (!failed) return;
       emitToRole("SUPER_ADMIN", "super-report:status", {
-        reportJobId: job?.data?.reportJobId,
-        status: "FAILED",
-        errorMessage: "Report generation failed. Please retry.",
+        reportJobId, status: "FAILED", errorMessage: failed.errorMessage,
       });
+    };
+    superReportWorker.on("error", () => logger.error("report.worker_error"));
+    superReportWorker.on("failed", (job, error) => {
+      onFailure(job, error).catch(() => logger.error("report.failure_persistence_failed"));
     });
   }
 }
@@ -456,12 +466,13 @@ const buildGlobalReportPayload = async (db, job) => {
   });
 };
 
-const processSuperReportSynchronously = async (reportJobId) => {
+const processSuperReportSynchronously = async (reportJobId, options = {}) => {
   const db = await getDbClient();
-  await db.superReportJob.update({
-    where: { id: reportJobId },
-    data: { status: "PROCESSING" },
+  const queued = await db.superReportJob.update({
+    where: { id: reportJobId, status: "QUEUED" },
+    data: { status: "PROCESSING", errorMessage: null },
   });
+  if (!queued) return;
 
   emitToRole("SUPER_ADMIN", "super-report:status", {
     reportJobId,
@@ -493,7 +504,10 @@ const processSuperReportSynchronously = async (reportJobId) => {
       status: "COMPLETED",
     });
   } catch (error) {
-    logger.error("report.super_report_failed", { reportJobId, reason: error?.message });
+    logger.error("report.super_report_failed", { reportJobId, reason: error?.name });
+    if (options.throwOnFailure) {
+      return retryOrFail(db.superReportJob, reportJobId, error);
+    }
     await db.superReportJob.update({
       where: { id: reportJobId },
       data: {
@@ -512,14 +526,30 @@ const processSuperReportSynchronously = async (reportJobId) => {
 
 const enqueueSuperReportJob = async (reportJobId) => {
   if (!superReportQueue) {
+    if (env.nodeEnv === "production" && env.redis?.queueEnabled) return;
     await processSuperReportSynchronously(reportJobId);
     return;
   }
 
   try {
-    await superReportQueue.add("generate", { reportJobId }, { jobId: reportJobId, removeOnComplete: true, removeOnFail: false });
+    const added = superReportQueue.add("generate", { reportJobId }, {
+      jobId: reportJobId,
+      removeOnComplete: true,
+      attempts: 3,
+      backoff: { type: "exponential", delay: 1000 },
+      removeOnFail: { count: 500 },
+    });
+    let timer;
+    try {
+      await Promise.race([added, new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Report enqueue timed out")), 5000);
+      })]);
+    } finally {
+      clearTimeout(timer);
+    }
   } catch (_error) {
-    await processSuperReportSynchronously(reportJobId);
+    // Mongo retains the queued job until consumer recovery after a Redis outage.
+    if (env.nodeEnv !== "production") await processSuperReportSynchronously(reportJobId);
   }
 };
 

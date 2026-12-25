@@ -164,7 +164,7 @@ const changeAdminPassword = asyncHandler(async (req, res) => {
 
   const matches = await bcrypt.compare(currentPassword, admin.passwordHash);
   if (!matches) {
-    throw new ApiError(400, "Current password is incorrect");
+    throw new ApiError(400, "Current password is incorrect", null, "WRONG_CURRENT_PASSWORD");
   }
 
   const nextHash = await bcrypt.hash(newPassword, 10);

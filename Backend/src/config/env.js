@@ -2,7 +2,7 @@ const dotenv = require("dotenv");
 
 dotenv.config();
 
-const nodeEnv = process.env.NODE_ENV || "development";
+const nodeEnv = (process.env.NODE_ENV || "development").trim().toLowerCase();
 
 if (!process.env.MONGODB_URI) {
   throw new Error("MONGODB_URI is required");
@@ -329,11 +329,11 @@ const getUrlOrigin = (value) => {
   }
 };
 
-// Reset tokens may be echoed only in development, tests, or the isolated local
-// production smoke stack, which uses generated secrets and disposable data.
+// Smoke mode allows a loopback frontend only.
 const allowLocalProductionSmoke = String(nodeEnv).trim().toLowerCase() === "production" &&
   toBoolean(process.env.ALLOW_LOCAL_PRODUCTION_SMOKE, false);
-const isLocalDevEnv = ["development", "test"].includes(String(process.env.NODE_ENV || "").trim()) || allowLocalProductionSmoke;
+const isProductionEnv = String(nodeEnv).trim().toLowerCase() === "production";
+const isLocalDevEnv = ["development", "test"].includes(String(process.env.NODE_ENV || "").trim());
 
 const configuredPasswordResetMode = String(process.env.PASSWORD_RESET_DELIVERY_MODE || "").trim().toLowerCase();
 const normalizedPasswordResetMode =
@@ -346,12 +346,11 @@ const resolvedPasswordResetMode =
 // "response" mode hands the raw reset token back in the HTTP response body, so
 // anyone who can trigger a reset for a victim's address walks straight into a
 // full account takeover. It exists purely so a developer without an email
-// provider can test the flow. It is allowed in production mode only for the
-// isolated local smoke stack explicitly marked above.
+// provider can test the flow.
 if (resolvedPasswordResetMode === "response" && !isLocalDevEnv) {
   throw new Error(
     "PASSWORD_RESET_DELIVERY_MODE=response returns password-reset tokens in the " +
-      `API response and is only allowed in development, test, or an explicitly enabled local production smoke run (current: "${nodeEnv}"). ` +
+      `API response and is only allowed in development or test (current: "${nodeEnv}"). ` +
       "Configure PASSWORD_RESET_DELIVERY_MODE=resend (or webhook) and set RESEND_API_KEY."
   );
 }
@@ -374,7 +373,8 @@ const passwordReset = {
     "college-admin": process.env.PASSWORD_RESET_COLLEGE_ADMIN_FRONTEND_URL || `${passwordResetBaseUrl}/college-admin/reset-password`,
     "super-admin": process.env.PASSWORD_RESET_SUPER_ADMIN_FRONTEND_URL || `${passwordResetBaseUrl}/super-admin/reset-password`,
   },
-  returnToken: toBoolean(process.env.PASSWORD_RESET_RETURN_TOKEN, isLocalDevEnv),
+  // Never echo reset tokens from production APIs. Local dev may opt in.
+  returnToken: !isProductionEnv && isLocalDevEnv && toBoolean(process.env.PASSWORD_RESET_RETURN_TOKEN, false),
 };
 
 // Production must not start with settings that disable shared security state or
@@ -413,8 +413,20 @@ if (String(nodeEnv).trim().toLowerCase() === "production") {
   if (process.env.AUTH_COOKIE_SECURE !== "true") throw new Error("AUTH_COOKIE_SECURE=true is required in production");
   const sameSite = String(process.env.AUTH_COOKIE_SAMESITE || "strict").trim().toLowerCase();
   if (!["strict", "lax", "none"].includes(sameSite)) throw new Error("AUTH_COOKIE_SAMESITE must be strict, lax, or none in production");
-  if (!allowLocalProductionSmoke && passwordReset.deliveryMode !== "resend") {
+  if (passwordReset.deliveryMode !== "resend") {
     throw new Error("PASSWORD_RESET_DELIVERY_MODE must be resend in production; webhook delivery is not implemented");
+  }
+  if (toBoolean(process.env.PASSWORD_RESET_RETURN_TOKEN, false)) {
+    throw new Error("PASSWORD_RESET_RETURN_TOKEN must be false in production");
+  }
+  if (!allowLocalProductionSmoke && Object.values(passwordReset.resetUrls).some((url) => {
+    try {
+      const parsed = new URL(url);
+      return parsed.protocol !== "https:" || !frontendOrigins.includes(parsed.origin) || !!parsed.username || !!parsed.password;
+    } catch { return true; }
+  })) throw new Error("Reset links must target a configured HTTPS frontend origin");
+  if (process.env.TRUST_PROXY === undefined || String(process.env.TRUST_PROXY).trim() === "") {
+    throw new Error("TRUST_PROXY must be explicitly set in production");
   }
   if (passwordReset.deliveryMode === "resend" && !email.resendApiKey) {
     throw new Error("RESEND_API_KEY is required when production password reset delivery uses resend");

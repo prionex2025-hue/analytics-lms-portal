@@ -18,6 +18,7 @@ const {
 const {
 	getTestsGlobal,
 	getGlobalTestById,
+	previewGlobalTestAudience,
 	createGlobalTest,
 	cloneTestToCollege,
 	updateGlobalTest,
@@ -59,6 +60,7 @@ const superAdminTestCloneLimiter = createRateLimiter({
 });
 
 router.get("/", authenticateSuperAdmin, validate(paginationQuerySchema), getTestsGlobal);
+router.post("/audience-preview", authenticateSuperAdmin, previewGlobalTestAudience);
 router.get("/:testId/monitoring", authenticateSuperAdmin, validate(testIdParamSchema), getLiveMonitoring);
 router.post("/:testId/monitoring/force-submit", authenticateSuperAdmin, superAdminTestUpdateLimiter, validate(forceSubmitAttemptSchema), forceSubmitAttempt);
 router.post("/:testId/monitoring/extend-time", authenticateSuperAdmin, superAdminTestUpdateLimiter, validate(extendAttemptTimeSchema), extendAttemptTime);

@@ -179,7 +179,7 @@ describe("super admin report queue payload builder", () => {
     };
     const db = {
       college: { findUnique: jest.fn(async () => ({ name: "College One" })) },
-      test: { findFirst: jest.fn(async () => moduleTest) },
+      test: { findFirst: jest.fn(async () => moduleTest), findMany: jest.fn(async () => [moduleTest]) },
       department: { findMany: jest.fn(async () => [{ id: "dept-1", name: "CSE" }]) },
       student: { findMany: jest.fn(async () => []) },
       submission: {
@@ -189,6 +189,7 @@ describe("super admin report queue payload builder", () => {
       },
       question: { findMany: jest.fn(async () => []) },
       answer: { findMany: jest.fn(async () => []) },
+      violation: { findMany: jest.fn(async () => []) },
     };
 
     // No college pinned => the test-only branch (buildDepartmentAcademicPayload)

@@ -183,6 +183,7 @@ export default function TestCreationDialog({ context = "admin", onCreated, hideT
   const [qbPage, setQbPage] = useState(1);
   const [superDepartments, setSuperDepartments] = useState([]);
   const [superBatches, setSuperBatches] = useState([]);
+  const [audiencePreview, setAudiencePreview] = useState({ loading: false, count: null, summary: null, error: false });
   const [superDepartmentsLoaded, setSuperDepartmentsLoaded] = useState(false);
   const [superBatchesLoaded, setSuperBatchesLoaded] = useState(false);
 
@@ -686,29 +687,74 @@ export default function TestCreationDialog({ context = "admin", onCreated, hideT
     };
   }, [normalizedQuestions, form.durationMins, form.shuffleQuestions, form.restrictions.devtoolsDetection, form.restrictions.enabled, form.restrictions.violationThreshold, form.subject]);
 
-  const assignedStudentsCount = useMemo(() => {
-    const pool = isSuperAdminContext ? students : visibleStudents;
-    if (!Array.isArray(pool) || pool.length === 0) return 0;
-    const yearScopedPool = selectedYearSet.size > 0
-      ? pool.filter((student) => selectedYearSet.has(String(student.year || "")))
-      : pool;
-    if (form.assignmentMethod === "batch_wise") {
-      return yearScopedPool.filter((student) => {
-        const studentBatchIds = [...new Set([
-          ...(Array.isArray(student.batchIds) ? student.batchIds : []),
-          student.batchId,
-        ].filter(Boolean).map(String))];
-        return studentBatchIds.some((batchId) => form.batchIds.includes(batchId));
-      }).length;
+  // Authoritative audience count: resolved by the backend with the exact same
+  // eligibility rules used by student visibility, publishing and reports. A
+  // client-side student-count guess (capped at 200 students, empty for
+  // super-admin) must never drive publish confirmation text.
+  const audienceCriteriaKey = JSON.stringify({
+    context,
+    allColleges: form.allColleges,
+    collegeIds: isSuperAdminContext ? (form.allColleges ? [] : form.collegeIds) : [],
+    assignmentMethod: form.assignmentMethod,
+    departmentId: form.departmentId,
+    departmentIds: isSuperAdminContext ? form.departmentIds : [],
+    batchIds: form.batchIds,
+    years: selectedYears,
+  });
+
+  useEffect(() => {
+    if (!open) return undefined;
+
+    const contextCollegeIds = isSuperAdminContext
+      ? (form.allColleges
+        ? (Array.isArray(colleges) ? colleges.map((item) => item.id) : [])
+        : (Array.isArray(form.collegeIds) ? form.collegeIds : []))
+      : [];
+
+    if (isSuperAdminContext && contextCollegeIds.length === 0) {
+      setAudiencePreview({ loading: false, count: 0, summary: "No colleges selected", error: false });
+      return undefined;
     }
-    if (isSuperAdminContext && Array.isArray(form.departmentIds) && form.departmentIds.length > 0) {
-      return yearScopedPool.filter((student) => form.departmentIds.includes(student.departmentId)).length;
-    }
-    if (form.departmentId) {
-      return yearScopedPool.filter((student) => student.departmentId === form.departmentId).length;
-    }
-    return yearScopedPool.length;
-  }, [students, visibleStudents, isSuperAdminContext, selectedYearSet, form.assignmentMethod, form.batchIds, form.departmentId, form.departmentIds]);
+
+    let cancelled = false;
+    setAudiencePreview((prev) => ({ ...prev, loading: true, error: false }));
+    const timer = setTimeout(async () => {
+      try {
+        const body = {
+          assignmentMethod: form.assignmentMethod,
+          collegeIds: contextCollegeIds,
+          departmentIds: isSuperAdminContext
+            ? (form.assignmentMethod === "department_wise" ? form.departmentIds : [])
+            : (form.departmentId ? [form.departmentId] : []),
+          batchIds: form.assignmentMethod === "batch_wise" ? form.batchIds : [],
+          years: selectedYears,
+        };
+        const data = isSuperAdminContext
+          ? await superAdminApi.previewTestAudience(body)
+          : await adminApi.previewTestAudience(body);
+        if (!cancelled) {
+          setAudiencePreview({
+            loading: false,
+            count: Number(data?.eligibleStudentsCount || 0),
+            summary: data?.audienceSummary || null,
+            error: false,
+          });
+        }
+      } catch {
+        if (!cancelled) {
+          setAudiencePreview((prev) => ({ ...prev, loading: false, error: true }));
+        }
+      }
+    }, 250);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, audienceCriteriaKey]);
+
+  const assignedStudentsCount = audiencePreview.count;
 
   const publishChecklist = useMemo(() => {
     const scheduleValid = Boolean(form.startsAt && form.endsAt && new Date(form.endsAt).getTime() > new Date(form.startsAt).getTime());
@@ -2427,7 +2473,11 @@ export default function TestCreationDialog({ context = "admin", onCreated, hideT
                       </div>
 
                       <div className="rounded-xl border border-primary/30 bg-primary/10 px-4 py-3 text-sm text-primary-dark">
-                        Publishing this test will affect <span className="font-semibold">{assignedStudentsCount}</span> students.
+                        {audiencePreview.error
+                          ? "Unable to verify the eligible student count. Refresh and retry before publishing."
+                          : audiencePreview.loading || assignedStudentsCount === null
+                            ? "Calculating the eligible audience…"
+                            : <>Publishing this test will affect <span className="font-semibold">{assignedStudentsCount}</span> active, eligible students{audiencePreview.summary ? ` (${audiencePreview.summary})` : ""}.</>}
                       </div>
                     </div>
 
@@ -2513,7 +2563,11 @@ export default function TestCreationDialog({ context = "admin", onCreated, hideT
               <AlertDialogHeader>
                 <AlertDialogTitle>Confirm Publish</AlertDialogTitle>
                 <AlertDialogDescription>
-                  Publishing this test will affect {assignedStudentsCount} students. Continue?
+                  {audiencePreview.error
+                    ? "The eligible student count could not be verified. Please retry before publishing."
+                    : audiencePreview.loading || assignedStudentsCount === null
+                      ? "Confirm publishing while the eligible audience is still being calculated?"
+                      : `Publishing this test will affect ${assignedStudentsCount} active, eligible students${audiencePreview.summary ? ` (${audiencePreview.summary})` : ""}. Continue?`}
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>

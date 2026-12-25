@@ -5,5 +5,5 @@ import { useSelector } from "react-redux";
 // state.collegeAdminAuth). This mirrors useAdminAuthState for the super-admin
 // shell so pages can read the signed-in platform identity via one hook.
 //
-// Returns the `superAdminAuth` slice: { superAdmin, loading, initialized, error }.
+// Returns the `superAdminAuth` slice: { superAdmin, loading, initialized, error, keepLoggedIn }.
 export const useSuperAdminAuthState = () => useSelector((state) => state.superAdminAuth);

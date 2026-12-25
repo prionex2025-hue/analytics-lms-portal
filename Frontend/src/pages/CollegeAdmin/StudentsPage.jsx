@@ -211,7 +211,7 @@ export default function CollegeAdminStudentsPage() {
       toast.success("Student account created");
       setCreatedCredentials(payload.credentials || null);
       setStudentForm({ fullName: "", email: "", department: "", enrollNumber: "", year: "", expectedPassoutYear: "", batch: "" });
-      setBanner({ type: "success", title: "Student created", message: "Student can login directly using email and generated password." });
+      setBanner({ type: "success", title: "Student created", message: "Ask the student to use Forgot Password to set a password by email." });
       queryClient.invalidateQueries({ queryKey: ["college-admin-students"] });
     },
     onError: (error) => {
@@ -225,7 +225,7 @@ export default function CollegeAdminStudentsPage() {
     onSuccess: (payload) => {
       setResetCredentials(payload?.credentials || null);
       toast.success("Student password reset");
-      setBanner({ type: "success", title: "Password reset", message: "Student password regenerated using the default rule." });
+      setBanner({ type: "success", title: "Password reset", message: "Ask the student to use Forgot Password to set a password by email." });
     },
     onError: (error) => {
       setBanner({ type: "error", title: "Reset failed", message: error?.message || "Could not reset the student password." });
@@ -508,7 +508,7 @@ export default function CollegeAdminStudentsPage() {
                 <div className="space-y-3 border-t border-border pt-4">
                   <Button variant="outline" className="h-10 w-full rounded-lg" onClick={() => setConfirmReset(true)} disabled={resetPasswordMutation.isPending}>
                     <KeyRound className="size-4" />
-                    {resetPasswordMutation.isPending ? "Resetting..." : "Reset Password to Default Rule"}
+                    {resetPasswordMutation.isPending ? "Resetting..." : "Reset Password"}
                   </Button>
                   <CredentialPanel title="New credentials" credentials={resetCredentials} />
                 </div>
@@ -586,7 +586,7 @@ export default function CollegeAdminStudentsPage() {
           </FormField>
         </div>
         <Callout tone="info" icon={KeyRound}>
-          Student ID uses the entered enroll number exactly. Password rule: First 3 letters of full name (first letter capitalized) + @ + last 3 digits of enroll number.
+          Student ID uses the entered enroll number exactly. Students set their password via Forgot Password on the sign-in page.
         </Callout>
         <Button
           type="submit"
@@ -605,7 +605,7 @@ export default function CollegeAdminStudentsPage() {
           {createStudentMutation.isPending ? "Creating..." : "Create Student"}
         </Button>
       </form>
-      <CredentialPanel className="mt-5" title="Student created — share these credentials securely" credentials={createdCredentials} />
+      <CredentialPanel className="mt-5" title="Student created — email setup required" credentials={createdCredentials} />
     </SectionCard>
   ) : null;
 
@@ -752,7 +752,7 @@ export default function CollegeAdminStudentsPage() {
         open={confirmReset}
         onOpenChange={setConfirmReset}
         title="Reset student password"
-        description={`Reset the password for ${selectedStudent?.fullName || "this student"} to the default rule? Their current password will stop working.`}
+        description={`Reset the password for ${selectedStudent?.fullName || "this student"}? Their current password will stop working.`}
         confirmLabel="Reset Password"
         confirmVariant="destructive"
         onConfirm={() => {

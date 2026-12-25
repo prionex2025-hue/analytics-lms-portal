@@ -2,7 +2,7 @@ import { Suspense, createElement, lazy, useEffect } from "react";
 import { useDispatch, useSelector } from "react-redux";
 import { Navigate, Outlet, RouterProvider, createBrowserRouter, useLocation } from "react-router-dom";
 import { injectReducer } from "@/app/store";
-import { fetchCurrentSuperAdmin, logoutSuperAdmin } from "@/features/SuperAdmin/superAdminAuthSlice";
+import { fetchCurrentSuperAdmin, logoutSuperAdmin, superAdminSessionExpired } from "@/features/SuperAdmin/superAdminAuthSlice";
 import SuperAdminLoginPage from "@/pages/SuperAdmin/LoginPage";
 import IdleSessionTimeout from "@/components/common/IdleSessionTimeout";
 import RouteErrorElement from "@/components/common/RouteErrorElement";
@@ -58,6 +58,7 @@ const SettingsPage = lazyWithSuperAdminReducers(() => import("@/pages/SuperAdmin
 const QuestionBankPage = lazyWithSuperAdminReducers(() => import("@/pages/SuperAdmin/QuestionBankPage"));
 const LearningResourcesPage = lazyWithSuperAdminReducers(() => import("@/pages/SuperAdmin/LearningResourcesPage"));
 const PassoutManagementPage = lazyWithSuperAdminReducers(() => import("@/pages/SuperAdmin/PassoutManagementPage"));
+const PassoutRecordsPage = lazyWithSuperAdminReducers(() => import("@/pages/SuperAdmin/PassoutRecordsPage"));
 
 const SuperAdminPasswordResetPage = lazy(async () => {
   const [{ default: PasswordResetPage }, { superAdminApi }] = await Promise.all([
@@ -93,10 +94,20 @@ function SuperAdminBootstrap() {
   const dispatch = useDispatch();
   const initialized = useSelector((state) => state.superAdminAuth.initialized);
   const superAdmin = useSelector((state) => state.superAdminAuth.superAdmin);
+  const keepLoggedIn = useSelector((state) => state.superAdminAuth.keepLoggedIn);
   useNoIndexRoute();
 
   useEffect(() => {
     dispatch(fetchCurrentSuperAdmin());
+  }, [dispatch]);
+
+  useEffect(() => {
+    const onExpired = (event) => {
+      if (event?.detail?.scope !== "super-admin") return;
+      dispatch(superAdminSessionExpired());
+    };
+    window.addEventListener("lms:session-expired", onExpired);
+    return () => window.removeEventListener("lms:session-expired", onExpired);
   }, [dispatch]);
 
   if (!initialized) {
@@ -106,7 +117,7 @@ function SuperAdminBootstrap() {
   return (
     <>
       <Outlet />
-      <IdleSessionTimeout enabled={Boolean(superAdmin)} onLogout={() => dispatch(logoutSuperAdmin())} />
+      <IdleSessionTimeout enabled={Boolean(superAdmin) && !keepLoggedIn} onLogout={() => dispatch(logoutSuperAdmin())} />
     </>
   );
 }
@@ -172,6 +183,7 @@ const router = createBrowserRouter([
               { path: "/super-admin/analytics", element: <PageRoute Page={AnalyticsPage} /> },
               { path: "/super-admin/settings", element: <PageRoute Page={SettingsPage} /> },
               { path: "/super-admin/passout", element: <PageRoute Page={PassoutManagementPage} /> },
+              { path: "/super-admin/passout-records", element: <PageRoute Page={PassoutRecordsPage} /> },
             ],
           },
         ],

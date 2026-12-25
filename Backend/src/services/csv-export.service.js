@@ -8,13 +8,21 @@
  */
 
 const FORMULA_PREFIXES = ["=", "+", "-", "@", "\t", "\r"];
+// A leading "-" is only a formula lead-in when what follows is NOT a plain
+// number, so negative metrics (e.g. discrimination "-0.0540", "-5", "-1.5e-4")
+// survive as numbers instead of being quoted into text.
+const NEGATIVE_NUMBER = /^-\d+(\.\d+)?([eE][+-]?\d+)?$/;
 
 const escapeCell = (value) => {
   if (value == null) return "";
 
   let text = value instanceof Date ? value.toISOString() : String(value);
 
-  if (FORMULA_PREFIXES.some((prefix) => text.startsWith(prefix))) {
+  const isFormula = FORMULA_PREFIXES.some((prefix) => {
+    if (!text.startsWith(prefix)) return false;
+    return !(prefix === "-" && NEGATIVE_NUMBER.test(text));
+  });
+  if (isFormula) {
     text = `'${text}`;
   }
 

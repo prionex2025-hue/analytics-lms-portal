@@ -600,7 +600,7 @@ export function CredentialPanel({ title = "Share these credentials securely", cr
       <div className="grid gap-2 sm:grid-cols-3">
         <CredentialField label="Email" value={credentials.identifier} />
         <CredentialField label="Student ID" value={credentials.studentId} />
-        <CredentialField label="Password" value={credentials.password} />
+        <p>Use Forgot Password on the student sign-in page to set a password by email.</p>
       </div>
     </div>
   );
@@ -612,12 +612,12 @@ export function CredentialList({ entries, className }) {
   return (
     <div className={cn("rounded-lg border border-success/30 bg-success/5 p-3", className)}>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-sm font-semibold text-text-primary">Generated credentials (shown once)</p>
+        <p className="text-sm font-semibold text-text-primary">Imported accounts • Students set passwords via Forgot Password</p>
         <Button
           type="button"
           variant="outline"
           className="h-9 rounded-lg"
-          onClick={() => copyToClipboard(entries.map((entry) => `${entry.identifier}\t${entry.studentId}\t${entry.password}`).join("\n"))}
+          onClick={() => copyToClipboard(entries.map((entry) => `${entry.identifier}\t${entry.studentId}`).join("\n"))}
         >
           <Copy className="size-4" />
           Copy all
@@ -626,7 +626,7 @@ export function CredentialList({ entries, className }) {
       <ul className="mt-2 max-h-60 divide-y divide-border overflow-auto rounded-md bg-card font-mono text-xs">
         {entries.map((entry) => (
           <li key={`${entry.row}-${entry.studentId}`} className="px-3 py-1.5 text-text-primary">
-            {entry.identifier} • {entry.studentId} • {entry.password}
+            {entry.identifier} • {entry.studentId}
           </li>
         ))}
       </ul>

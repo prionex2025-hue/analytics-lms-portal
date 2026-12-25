@@ -67,6 +67,9 @@ describe("Canonical Student Status and Academic Status Contract", () => {
       const where = buildCurrentReportWhere({ collegeId: "col1", departmentId: "dept1", batchId: "b1" });
       expect(where).toEqual({
         studentStatus: STUDENT_STATUS.ACTIVE,
+        // Reports align with the dashboards, which also exclude suspended
+        // students (isActive false but studentStatus still ACTIVE).
+        isActive: true,
         collegeId: "col1",
         departmentId: "dept1",
         AND: [{ OR: [{ batchId: "b1" }, { batchIds: { in: ["b1"] } }] }],
@@ -78,6 +81,7 @@ describe("Canonical Student Status and Academic Status Contract", () => {
       // membership is only recorded in the `batchIds` array.
       expect(buildCurrentReportWhere({ batchId: "b1" })).toEqual({
         studentStatus: STUDENT_STATUS.ACTIVE,
+        isActive: true,
         AND: [{ OR: [{ batchId: "b1" }, { batchIds: { in: ["b1"] } }] }],
       });
       expect(buildPassoutReportWhere({ passoutYear: 2026, batchId: "b1" })).toEqual({
@@ -88,6 +92,7 @@ describe("Canonical Student Status and Academic Status Contract", () => {
       // No batch -> no membership clause, so an unfiltered report stays whole.
       expect(buildCurrentReportWhere({ collegeId: "col1" })).toEqual({
         studentStatus: STUDENT_STATUS.ACTIVE,
+        isActive: true,
         collegeId: "col1",
       });
     });
@@ -107,6 +112,7 @@ describe("Canonical Student Status and Academic Status Contract", () => {
       expect(merged).toEqual({
         collegeId: "col1",
         studentStatus: STUDENT_STATUS.ACTIVE,
+        isActive: true,
         AND: [
           { OR: [{ fullName: { contains: "a", mode: "insensitive" } }] },
           { OR: [{ batchId: "b1" }, { batchIds: { in: ["b1"] } }] },
@@ -130,6 +136,7 @@ describe("Canonical Student Status and Academic Status Contract", () => {
       });
       expect(buildStudentLifecycleWhere({ studentStatus: "ACTIVE" })).toEqual({
         studentStatus: STUDENT_STATUS.ACTIVE,
+        isActive: true,
       });
       expect(buildStudentLifecycleWhere({ academicStatus: "passout", passoutYear: 2025 })).toEqual({
         studentStatus: STUDENT_STATUS.PASSOUT,
@@ -138,9 +145,11 @@ describe("Canonical Student Status and Academic Status Contract", () => {
       expect(buildStudentLifecycleWhere({ studentScope: "passout" })).toEqual({
         studentStatus: STUDENT_STATUS.PASSOUT,
       });
-      // Default is strictly Current / ACTIVE
+      // Default is strictly Current / ACTIVE, also excluding suspended students
+      // (isActive false) exactly like the dashboards.
       expect(buildStudentLifecycleWhere({})).toEqual({
         studentStatus: STUDENT_STATUS.ACTIVE,
+        isActive: true,
       });
     });
   });

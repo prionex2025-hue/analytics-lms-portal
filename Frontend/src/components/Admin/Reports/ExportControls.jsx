@@ -1,3 +1,13 @@
+const escapeHtml = (value) => {
+  if (value == null) return "";
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#039;");
+};
+
 const toCsv = (rows) => {
   if (!rows.length) return "";
   const normalizedRows = rows.map((row) => ({
@@ -37,7 +47,7 @@ export default function ExportControls({ rows, summary, filters, disabled }) {
     const rowsHtml = (rows || [])
       .map(
         (row) =>
-          `<tr><td>${row.studentName || "-"}</td><td>${row.department || "-"}</td><td>${row.batch || "-"}</td><td>${row.testName || "-"}</td><td>${Number(row.scorePercent ?? row.accuracy ?? row.score ?? 0).toFixed(1)}%</td><td>${Number(row.obtainedMarks ?? 0).toFixed(2)} / ${Number(row.totalMarks ?? 0).toFixed(2)}</td></tr>`
+          `<tr><td>${escapeHtml(row.studentName || "-")}</td><td>${escapeHtml(row.department || "-")}</td><td>${escapeHtml(row.batch || "-")}</td><td>${escapeHtml(row.testName || "-")}</td><td>${Number(row.scorePercent ?? row.accuracy ?? row.score ?? 0).toFixed(1)}%</td><td>${Number(row.obtainedMarks ?? 0).toFixed(2)} / ${Number(row.totalMarks ?? 0).toFixed(2)}</td></tr>`
       )
       .join("");
 
@@ -54,8 +64,8 @@ export default function ExportControls({ rows, summary, filters, disabled }) {
         </head>
         <body>
           <h2>Reports & Analytics</h2>
-          <p>Filters: ${JSON.stringify(filters || {})}</p>
-          <p>Summary: ${JSON.stringify(summary || {})}</p>
+          <p>Filters: ${escapeHtml(JSON.stringify(filters || {}))}</p>
+          <p>Summary: ${escapeHtml(JSON.stringify(summary || {}))}</p>
           <table>
             <thead>
               <tr><th>Student</th><th>Department</th><th>Batch</th><th>Test</th><th>Score %</th><th>Marks</th></tr>

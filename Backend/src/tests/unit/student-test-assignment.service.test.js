@@ -12,8 +12,9 @@ const student = {
 describe("student-test-assignment.service", () => {
   it("includes department-wise assignedTo matching in student visibility scope", () => {
     const scope = buildStudentAssignmentScope(student);
+    const assignmentScope = Array.isArray(scope.AND) ? scope.AND[0] : scope;
 
-    expect(scope.OR).toContainEqual({
+    expect(assignmentScope.OR).toContainEqual({
       assignmentMethod: "department_wise",
       collegeId: "college-1",
       assignedTo: { in: ["dept-1"] },

@@ -10,9 +10,8 @@ const {
   isQuestionCorrect,
 } = require("../../services/test.service");
 const {
-  canRevealCorrectAnswers,
+  canReviewAttempt,
   isTestCompleted,
-  maskCorrectAnswer,
   resolveReviewMode,
 } = require("../../services/student-review-policy.service");
 const { REPORTABLE_SUBMISSION_STATUSES } = require("../../services/report-scope.service");
@@ -97,6 +96,19 @@ const hasTestEnded = (test = {}) => {
   return Number.isFinite(endsAtMs) && endsAtMs <= Date.now();
 };
 
+const resolveAttemptExpiryMs = (submission, session = null) => {
+  const sessionExpiryMs = session?.expiresAt ? new Date(session.expiresAt).getTime() : NaN;
+  if (Number.isFinite(sessionExpiryMs)) {
+    return sessionExpiryMs;
+  }
+
+  const durationMins = Number(submission?.test?.durationMins || 0);
+  const startedAtMs = submission?.startedAt ? new Date(submission.startedAt).getTime() : NaN;
+  return durationMins > 0 && Number.isFinite(startedAtMs)
+    ? startedAtMs + durationMins * 60 * 1000
+    : NaN;
+};
+
 const finalizeClosedStudentSubmissions = async ({ db, userId }) => {
   const staleSubmissions = await db.submission.findMany({
     where: {
@@ -108,9 +120,23 @@ const finalizeClosedStudentSubmissions = async ({ db, userId }) => {
     },
   });
 
-  const closable = staleSubmissions.filter((submission) =>
-    isTestCompleted(submission.test) || hasTestEnded(submission.test)
-  );
+  const sessions = staleSubmissions.length > 0
+    ? await db.testSession.findMany({
+        where: { userId, testId: { in: staleSubmissions.map((submission) => submission.testId) } },
+      })
+    : [];
+  const sessionByTestId = new Map(sessions.map((session) => [String(session.testId), session]));
+  const now = Date.now();
+
+  const closable = staleSubmissions.filter((submission) => {
+    if (!isTestCompleted(submission.test) && !hasTestEnded(submission.test)) {
+      return false;
+    }
+    // The test window closing does not end a student's attempt when they have
+    // extended time: only auto-submit once the attempt's own deadline passes.
+    const expiryMs = resolveAttemptExpiryMs(submission, sessionByTestId.get(String(submission.testId)));
+    return !Number.isFinite(expiryMs) || expiryMs <= now;
+  });
 
   if (closable.length > 0) {
     await Promise.all(
@@ -315,7 +341,7 @@ const buildStudentReportPayload = async ({ db, userId, filters = {} }) => {
       throw new ApiError(404, "No submitted attempt found for selected test", { test_id: testId }, "TEST_REPORT_NOT_FOUND");
     }
 
-    const revealQuestionDetails = canRevealCorrectAnswers(target.test);
+    const revealQuestionDetails = await canReviewAttempt(db, testId, target.test);
     const testCompleted = isTestCompleted(target.test);
     const reviewMode = revealQuestionDetails ? "show_all" : resolveReviewMode(target.test);
     const question_breakdown = (target.test?.questions || []).map((question) => {
@@ -329,7 +355,7 @@ const buildStudentReportPayload = async ({ db, userId, filters = {} }) => {
           ? question.correctOptions
           : question.correctOption ?? question.correctText ?? question.correctBoolean
       );
-      const correctAnswer = maskCorrectAnswer(rawCorrectAnswer, target.test);
+      const correctAnswer = revealQuestionDetails ? rawCorrectAnswer : null;
 
       return {
         question_id: question.id,

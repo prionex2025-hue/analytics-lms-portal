@@ -62,31 +62,38 @@ const isTestCompleted = (test = {}) => {
     return true;
   }
 
-  // Derived completion: the scheduled window has closed. This mirrors the
-  // admin-side deriveLifecycleStatus(), which reports a test as COMPLETED once
-  // endsAt < now even while the stored status is still LIVE/PUBLISHED. Without
-  // this, a test that is effectively over is still treated as "live" by the
-  // results page and its answers stay hidden indefinitely.
-  return hasDeadlinePassed(getReviewDeadline(safeTest));
+  // IMPORTANT: do NOT treat `endsAt < now` as completion for answer reveal.
+  // A student's own attempt window can be extended/resumed past the class
+  // deadline, and revealing the key after endsAt would leak answers mid-attempt.
+  // Only explicit completion/archival/completedAt closes the test for reveal.
+  return false;
 };
 
 const canRevealCorrectAnswers = (test = {}) => {
-  // Once the test is over (explicitly completed/archived, or its window has
-  // closed), always reveal the result and correct answers.
+  if (resolveReviewMode(test) === REVIEW_MODES.SHOW_SCORE_ONLY) return false;
   if (isTestCompleted(test)) {
     return true;
   }
 
-  // While the test is still live, only reveal early when the instructor
-  // explicitly opted to show everything immediately. Every other mode stays
-  // hidden until the test is over (handled above).
+  // Explicit instructor opt-in. Do NOT gate this on endsAt alone: endsAt passing
+  // does not mean every attempt is done (attempt windows can be extended). The
+  // endsAt-as-completion leak is prevented by isTestCompleted() above.
   return resolveReviewMode(test) === REVIEW_MODES.SHOW_ALL;
 };
 
 const maskCorrectAnswer = (correctAnswer, test = {}) =>
   canRevealCorrectAnswers(test) ? correctAnswer : null;
 
+const canReviewAttempt = async (db, testId, test) => {
+  if (!canRevealCorrectAnswers(test) || !testId) return false;
+  const active = await db.submission.findFirst({
+    where: { testId, status: { in: ["IN_PROGRESS", "GRADING"] } }, select: { id: true },
+  });
+  return !active;
+};
+
 module.exports = {
+  canReviewAttempt,
   REVIEW_MODES,
   canRevealCorrectAnswers,
   getReviewDeadline,

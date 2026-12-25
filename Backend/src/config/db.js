@@ -29,6 +29,7 @@ const MODEL_TO_COLLECTION = {
   resourceDownload: "resourceDownload",
   cloneMapping: "cloneMapping",
   submission: "submission",
+  attempt: "attempt",
   answer: "answer",
   violation: "violation",
   event: "event",
@@ -44,11 +45,31 @@ const MODEL_TO_COLLECTION = {
   superReportJob: "superReportJob",
   platformSetting: "platformSetting",
   auditLog: "auditLog",
+  degreeType: "degreeType",
+  programme: "programme",
+  curriculumVersion: "curriculumVersion",
+  academicYear: "academicYear",
+  academicTerm: "academicTerm",
+  section: "section",
+  enrollment: "enrollment",
+  enrollmentStatusEvent: "enrollmentStatusEvent",
+  subscription: "subscription",
+  roleAssignment: "roleAssignment",
+  academicMigrationReview: "academicMigrationReview",
 };
 
 const RELATIONS = {
   college: {
     departments: { model: "department", type: "many", sourceField: "id", targetField: "collegeId" },
+    programmes: { model: "programme", type: "many", sourceField: "id", targetField: "collegeId" },
+    curriculumVersions: { model: "curriculumVersion", type: "many", sourceField: "id", targetField: "collegeId" },
+    academicYears: { model: "academicYear", type: "many", sourceField: "id", targetField: "collegeId" },
+    academicTerms: { model: "academicTerm", type: "many", sourceField: "id", targetField: "collegeId" },
+    sections: { model: "section", type: "many", sourceField: "id", targetField: "collegeId" },
+    enrollments: { model: "enrollment", type: "many", sourceField: "id", targetField: "collegeId" },
+    subscriptions: { model: "subscription", type: "many", sourceField: "id", targetField: "collegeId" },
+    roleAssignments: { model: "roleAssignment", type: "many", sourceField: "id", targetField: "collegeId" },
+    migrationReviews: { model: "academicMigrationReview", type: "many", sourceField: "id", targetField: "collegeId" },
     admins: { model: "admin", type: "many", sourceField: "id", targetField: "collegeId" },
     students: { model: "student", type: "many", sourceField: "id", targetField: "collegeId" },
     passoutCohorts: { model: "studentPassoutCohort", type: "many", sourceField: "id", targetField: "collegeId" },
@@ -77,15 +98,83 @@ const RELATIONS = {
   passwordResetToken: {},
   department: {
     college: { model: "college", type: "one", sourceField: "collegeId", targetField: "id" },
+    programmes: { model: "programme", type: "many", sourceField: "id", targetField: "departmentId" },
+    sections: { model: "section", type: "many", sourceField: "id", targetField: "departmentId" },
+    enrollments: { model: "enrollment", type: "many", sourceField: "id", targetField: "departmentId" },
     batches: { model: "batch", type: "many", sourceField: "id", targetField: "departmentId" },
     admins: { model: "admin", type: "many", sourceField: "id", targetField: "departmentId" },
     students: { model: "student", type: "many", sourceField: "id", targetField: "departmentId" },
     tests: { model: "test", type: "many", sourceField: "id", targetField: "departmentId" },
   },
+  degreeType: {
+    programmes: { model: "programme", type: "many", sourceField: "id", targetField: "degreeTypeId" },
+  },
+  programme: {
+    college: { model: "college", type: "one", sourceField: "collegeId", targetField: "id" },
+    department: { model: "department", type: "one", sourceField: "departmentId", targetField: "id" },
+    degreeType: { model: "degreeType", type: "one", sourceField: "degreeTypeId", targetField: "id" },
+    curriculumVersions: { model: "curriculumVersion", type: "many", sourceField: "id", targetField: "programmeId" },
+    batches: { model: "batch", type: "many", sourceField: "id", targetField: "programmeId" },
+    sections: { model: "section", type: "many", sourceField: "id", targetField: "programmeId" },
+    enrollments: { model: "enrollment", type: "many", sourceField: "id", targetField: "programmeId" },
+    academicTerms: { model: "academicTerm", type: "many", sourceField: "id", targetField: "programmeId" },
+  },
+  curriculumVersion: {
+    college: { model: "college", type: "one", sourceField: "collegeId", targetField: "id" },
+    programme: { model: "programme", type: "one", sourceField: "programmeId", targetField: "id" },
+    batches: { model: "batch", type: "many", sourceField: "id", targetField: "curriculumVersionId" },
+    enrollments: { model: "enrollment", type: "many", sourceField: "id", targetField: "curriculumVersionId" },
+  },
+  academicYear: {
+    college: { model: "college", type: "one", sourceField: "collegeId", targetField: "id" },
+    academicTerms: { model: "academicTerm", type: "many", sourceField: "id", targetField: "academicYearId" },
+  },
+  academicTerm: {
+    college: { model: "college", type: "one", sourceField: "collegeId", targetField: "id" },
+    academicYear: { model: "academicYear", type: "one", sourceField: "academicYearId", targetField: "id" },
+    programme: { model: "programme", type: "one", sourceField: "programmeId", targetField: "id" },
+  },
+  section: {
+    college: { model: "college", type: "one", sourceField: "collegeId", targetField: "id" },
+    department: { model: "department", type: "one", sourceField: "departmentId", targetField: "id" },
+    programme: { model: "programme", type: "one", sourceField: "programmeId", targetField: "id" },
+    batch: { model: "batch", type: "one", sourceField: "batchId", targetField: "id" },
+    enrollments: { model: "enrollment", type: "many", sourceField: "id", targetField: "sectionId" },
+  },
+  enrollment: {
+    student: { model: "student", type: "one", sourceField: "studentId", targetField: "id" },
+    college: { model: "college", type: "one", sourceField: "collegeId", targetField: "id" },
+    department: { model: "department", type: "one", sourceField: "departmentId", targetField: "id" },
+    programme: { model: "programme", type: "one", sourceField: "programmeId", targetField: "id" },
+    curriculumVersion: { model: "curriculumVersion", type: "one", sourceField: "curriculumVersionId", targetField: "id" },
+    batch: { model: "batch", type: "one", sourceField: "batchId", targetField: "id" },
+    section: { model: "section", type: "one", sourceField: "sectionId", targetField: "id" },
+    statusEvents: { model: "enrollmentStatusEvent", type: "many", sourceField: "id", targetField: "enrollmentId" },
+  },
+  enrollmentStatusEvent: {
+    college: { model: "college", type: "one", sourceField: "collegeId", targetField: "id" },
+    enrollment: { model: "enrollment", type: "one", sourceField: "enrollmentId", targetField: "id" },
+    student: { model: "student", type: "one", sourceField: "studentId", targetField: "id" },
+  },
+  subscription: {
+    college: { model: "college", type: "one", sourceField: "collegeId", targetField: "id" },
+    department: { model: "department", type: "one", sourceField: "departmentId", targetField: "id" },
+  },
+  roleAssignment: {
+    college: { model: "college", type: "one", sourceField: "collegeId", targetField: "id" },
+    department: { model: "department", type: "one", sourceField: "departmentId", targetField: "id" },
+  },
+  academicMigrationReview: {
+    college: { model: "college", type: "one", sourceField: "collegeId", targetField: "id" },
+  },
   batch: {
     department: { model: "department", type: "one", sourceField: "departmentId", targetField: "id" },
     departments: { model: "department", type: "many", sourceField: "departmentIds", targetField: "id" },
     college: { model: "college", type: "one", sourceField: "collegeId", targetField: "id" },
+    programme: { model: "programme", type: "one", sourceField: "programmeId", targetField: "id" },
+    curriculumVersion: { model: "curriculumVersion", type: "one", sourceField: "curriculumVersionId", targetField: "id" },
+    sections: { model: "section", type: "many", sourceField: "id", targetField: "batchId" },
+    enrollments: { model: "enrollment", type: "many", sourceField: "id", targetField: "batchId" },
     students: { model: "student", type: "many", sourceField: "id", targetField: "batchIds" },
     tests: { model: "test", type: "many", sourceField: "id", targetField: "batchId" },
     testAssignments: { model: "testBatch", type: "many", sourceField: "id", targetField: "batchId" },
@@ -159,6 +248,11 @@ const RELATIONS = {
     answers: { model: "answer", type: "many", sourceField: "id", targetField: "submissionId" },
     violations: { model: "violation", type: "many", sourceField: "id", targetField: "submissionId" },
   },
+  attempt: {
+    student: { model: "student", type: "one", sourceField: "userId", targetField: "id" },
+    test: { model: "test", type: "one", sourceField: "testId", targetField: "id" },
+    department: { model: "department", type: "one", sourceField: "departmentId", targetField: "id" },
+  },
   answer: {
     submission: { model: "submission", type: "one", sourceField: "submissionId", targetField: "id" },
     question: { model: "question", type: "one", sourceField: "questionId", targetField: "id" },
@@ -217,10 +311,75 @@ const RELATIONS = {
 };
 
 const DEFAULTS = {
-  college: { isActive: true },
+  college: {
+    isActive: true,
+    status: "ACTIVE",
+    institutionType: null,
+    affiliatedUniversity: null,
+    officialEmail: null,
+    officialPhone: null,
+    website: null,
+    logoUrl: null,
+    address: null,
+    timezone: "Asia/Kolkata",
+    academicCalendarConfig: null,
+    maxStudentCapacity: null,
+    featurePermissions: {},
+    subscriptionId: null,
+  },
   superAdmin: { role: "SUPER_ADMIN", isActive: true },
-  department: {},
-  batch: { status: "ACTIVE", isArchived: false, isActive: true },
+  department: {
+    code: null,
+    category: null,
+    description: null,
+    hodName: null,
+    maxStudentCapacity: null,
+    status: "ACTIVE",
+    accessStartAt: null,
+    accessEndAt: null,
+    isActive: true,
+  },
+  degreeType: {
+    level: "UG",
+    defaultDurationMonths: 48,
+    defaultTermSystem: "SEMESTER",
+    defaultTotalTerms: 8,
+    isSystem: false,
+    isActive: true,
+  },
+  programme: {
+    specialization: null,
+    academicLevel: "UG",
+    termSystem: "SEMESTER",
+    intakeCapacity: null,
+    lateralEntryAllowed: false,
+    status: "ACTIVE",
+    admissionOpen: true,
+  },
+  curriculumVersion: { status: "ACTIVE", regulationYear: null, totalTerms: null, durationMonths: null, effectiveFrom: null, effectiveTo: null },
+  academicYear: { startDate: null, endDate: null, isCurrent: false, status: "ACTIVE" },
+  academicTerm: { programmeId: null, startDate: null, endDate: null, examStartDate: null, examEndDate: null, status: "PLANNED" },
+  section: { capacity: null, status: "ACTIVE" },
+  enrollment: {
+    programmeId: null,
+    curriculumVersionId: null,
+    batchId: null,
+    sectionId: null,
+    admissionType: "REGULAR",
+    admissionDate: null,
+    currentTermNumber: 1,
+    currentAcademicYearId: null,
+    expectedGraduationDate: null,
+    actualGraduationDate: null,
+    status: "ACTIVE",
+    isCurrent: true,
+    migrationMeta: null,
+  },
+  enrollmentStatusEvent: { fromStatus: null, fromTermNumber: null, toTermNumber: null, reason: null, actorId: null, actorType: null, metadata: null },
+  subscription: { departmentId: null, planName: null, graceUntil: null, maxStudents: null, features: {}, status: "ACTIVE", renewedFromId: null, notes: null, createdBy: null },
+  roleAssignment: { departmentId: null, permissions: [], status: "ACTIVE", startsAt: null, endsAt: null },
+  academicMigrationReview: { collegeId: null, entityId: null, payload: null, status: "PENDING", resolvedBy: null, resolvedAt: null },
+  batch: { status: "ACTIVE", isArchived: false, isActive: true, programmeId: null, curriculumVersionId: null, admissionYear: null, expectedGraduationYear: null, startDate: null, expectedEndDate: null, maxStudents: null },
   admin: { role: "ADMIN", isActive: true },
   student: {
     role: "STUDENT",
@@ -234,6 +393,10 @@ const DEFAULTS = {
     disabledReason: null,
     disabledAt: null,
     passoutYear: null,
+    passoutAt: null,
+    passoutReason: null,
+    lastPassoutYear: null,
+    lastPassoutAt: null,
     passoutCohortId: null,
   },
   test: {
@@ -289,6 +452,12 @@ const DEFAULTS = {
     violationCount: 0,
     agreedToInstructions: false,
     agreedAt: null,
+  },
+  attempt: {
+    status: "IN_PROGRESS",
+    connectionStatus: "ONLINE",
+    answers: [],
+    violationCount: 0,
   },
   answer: { markedForReview: false },
   event: { isGlobal: false },
@@ -357,6 +526,20 @@ const OBJECT_ID_FIELDS = new Set([
   "archivedByAdminId",
   "archivedBySuperAdminId",
   "archivedBy",
+  "degreeTypeId",
+  "programmeId",
+  "curriculumVersionId",
+  "academicYearId",
+  "sectionId",
+  "enrollmentId",
+  "subscriptionId",
+  "currentAcademicYearId",
+  "defaultCurriculumVersionId",
+  "actorId",
+  "resolvedBy",
+  "renewedFromId",
+  "createdBy",
+  "hodUserId",
 ]);
 
 const isPlainObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value) && !(value instanceof Date) && !(value instanceof mongoose.Types.ObjectId);
@@ -474,6 +657,13 @@ const COMPOUND_UNIQUE_KEYS = {
   testSession: { userId_testId: ["userId", "testId"] },
   testInstructionAgreement: { userId_testId: ["userId", "testId"] },
   answer: { submissionId_questionId: ["submissionId", "questionId"] },
+  programme: { collegeId_code: ["collegeId", "code"] },
+  curriculumVersion: { programmeId_code: ["programmeId", "code"] },
+  academicYear: { collegeId_name: ["collegeId", "name"] },
+  academicTerm: {
+    collegeId_academicYearId_termNumber_programmeId: ["collegeId", "academicYearId", "termNumber", "programmeId"],
+  },
+  section: { batchId_name: ["batchId", "name"] },
 };
 
 function materializeDefaults(modelName) {
@@ -500,7 +690,12 @@ function attachConnectionLogging() {
     if (require("../utils/lifecycle").isShuttingDown() || intentionalDisconnect) return;
     logger.error("mongodb.disconnected", { impact: "API requests return 503 until reconnected" });
   });
-  conn.on("reconnected", () => logger.info("mongodb.reconnected"));
+  conn.on("reconnected", () => {
+    // A deliberate disconnect (graceful shutdown/scripts) is a one-shot state;
+    // after a genuine reconnect, subsequent disconnects are incidents again.
+    intentionalDisconnect = false;
+    logger.info("mongodb.reconnected");
+  });
   conn.on("error", (error) => logger.error("mongodb.connection_error", { reason: error?.message, code: error?.code }));
 }
 
@@ -530,6 +725,8 @@ async function ensureConnected() {
         await mongoose.connect(uri, {
           dbName: env.mongoDbName || undefined,
           maxPoolSize: env.database.maxPoolSize,
+          waitQueueTimeoutMS: 5000,
+          maxIdleTimeMS: 60000,
           minPoolSize: Math.min(env.database.minPoolSize, env.database.maxPoolSize),
           serverSelectionTimeoutMS: env.database.serverSelectionTimeoutMs,
           retryWrites: true,
@@ -560,6 +757,7 @@ const DRIVER_OPTIONS_ARG_INDEX = {
   findOne: 1,
   aggregate: 1,
   distinct: 1,
+  insertOne: 1,
   insertMany: 1,
   bulkWrite: 1,
   deleteOne: 1,
@@ -854,19 +1052,19 @@ const andFilters = (filters) => {
   return { $and: present };
 };
 
-async function relationSpecToParentFilter(modelName, relationName, filterSpec) {
+async function relationSpecToParentFilter(modelName, relationName, filterSpec, session = null) {
   const relation = RELATIONS[modelName] && RELATIONS[modelName][relationName];
   if (!relation || !filterSpec || typeof filterSpec !== "object" || Array.isArray(filterSpec)) {
     return {};
   }
 
-  const relCollection = getCollection(relation.model);
+  const relCollection = getCollection(relation.model, session);
   const sourceField = toDocumentFieldName(relation.sourceField);
   const targetField = toDocumentFieldName(relation.targetField);
   const conditions = [];
 
   const matchingParentValues = async (where) => {
-    const subFilter = await resolveRelationFilters(relation.model, toMongoFilter(relation.model, where || {}));
+    const subFilter = await resolveRelationFilters(relation.model, toMongoFilter(relation.model, where || {}), session);
     return relCollection.distinct(targetField, subFilter);
   };
 
@@ -883,7 +1081,7 @@ async function relationSpecToParentFilter(modelName, relationName, filterSpec) {
   }
 
   if (Object.prototype.hasOwnProperty.call(filterSpec, "every")) {
-    const matchingFilter = await resolveRelationFilters(relation.model, toMongoFilter(relation.model, filterSpec.every || {}));
+    const matchingFilter = await resolveRelationFilters(relation.model, toMongoFilter(relation.model, filterSpec.every || {}), session);
     const violatingFilter = hasFilterKeys(matchingFilter) ? { $nor: [matchingFilter] } : { $expr: { $eq: [1, 0] } };
     const violatingParentValues = await relCollection.distinct(targetField, violatingFilter);
     if (violatingParentValues.length > 0) {
@@ -904,7 +1102,7 @@ async function relationSpecToParentFilter(modelName, relationName, filterSpec) {
   return andFilters(conditions);
 }
 
-async function resolveRelationFilters(modelName, filter) {
+async function resolveRelationFilters(modelName, filter, session = null) {
   if (!filter || typeof filter !== "object" || Array.isArray(filter)) {
     return filter || {};
   }
@@ -914,17 +1112,17 @@ async function resolveRelationFilters(modelName, filter) {
 
   for (const [key, value] of Object.entries(filter)) {
     if (key.startsWith("__rel__")) {
-      relationFilters.push(await relationSpecToParentFilter(modelName, key.slice(7), value));
+      relationFilters.push(await relationSpecToParentFilter(modelName, key.slice(7), value, session));
       continue;
     }
 
     if (["$and", "$or", "$nor"].includes(key) && Array.isArray(value)) {
-      cleanFilter[key] = await Promise.all(value.map((item) => resolveRelationFilters(modelName, item)));
+      cleanFilter[key] = await Promise.all(value.map((item) => resolveRelationFilters(modelName, item, session)));
       continue;
     }
 
     if (key === "$not" && value && typeof value === "object") {
-      cleanFilter[key] = await resolveRelationFilters(modelName, value);
+      cleanFilter[key] = await resolveRelationFilters(modelName, value, session);
       continue;
     }
 
@@ -944,7 +1142,11 @@ function toMongoSort(orderBy) {
 
   for (const clause of clauses) {
     for (const [field, direction] of Object.entries(clause)) {
-      sort[field] = direction === "desc" ? -1 : 1;
+      // Stored documents keep `_id`; the API exposes it as `id` (see cleanDoc /
+      // write-path normalization). Sorting on the literal `id` field would be a
+      // silent no-op — every row ties and pagination order becomes unstable.
+      const dbField = field === "id" ? "_id" : field;
+      sort[dbField] = direction === "desc" ? -1 : 1;
     }
   }
 
@@ -965,7 +1167,7 @@ function cleanDoc(doc) {
 // loading entire collections.
 // ---------------------------------------------------------------------------
 
-async function resolveInclude(modelName, doc, include) {
+async function resolveInclude(modelName, doc, include, session = null) {
   if (!include || !doc) {
     return doc;
   }
@@ -974,7 +1176,12 @@ async function resolveInclude(modelName, doc, include) {
 
   for (const [field, spec] of Object.entries(include)) {
     if (field === "_count") {
-      output._count = await resolveCount(modelName, doc, spec);
+      output._count = await resolveCount(modelName, doc, spec, session);
+      continue;
+    }
+
+    // Prisma semantics: `include: { rel: false }` means do not include it.
+    if (spec === false) {
       continue;
     }
 
@@ -983,14 +1190,14 @@ async function resolveInclude(modelName, doc, include) {
       continue;
     }
 
-    const relCollection = getCollection(relation.model);
+    const relCollection = getCollection(relation.model, session);
     const relationFilter = buildRelationLookupFilter(relation, doc);
 
     if (relation.type === "one") {
       const related = await relCollection.findOne(relationFilter);
       const cleanRelated = cleanDoc(related);
       output[field] = spec && typeof spec === "object" && spec !== true
-        ? await resolveSelectAndInclude(relation.model, cleanRelated, spec)
+        ? await resolveSelectAndInclude(relation.model, cleanRelated, spec, session)
         : cleanRelated;
     } else {
       // "many" relation
@@ -1001,9 +1208,16 @@ async function resolveInclude(modelName, doc, include) {
 
       if (spec && typeof spec === "object" && spec !== true) {
         if (spec.where) {
-          const additionalFilter = toMongoFilter(relation.model, spec.where);
-          const { cleanFilter } = extractRelationFilters(additionalFilter);
-          relFilter = { ...relFilter, ...cleanFilter };
+          // Resolve relation filters (`some`/`none`/`every`) too — the previous
+          // extractRelationFilters() call silently DROPPED them, so a nested
+          // `include: { rel: { where: { relField: {...} } } }` constraint was
+          // ignored and unfiltered children were returned.
+          const additionalFilter = await resolveRelationFilters(
+            relation.model,
+            toMongoFilter(relation.model, spec.where),
+            session
+          );
+          relFilter = { ...relFilter, ...additionalFilter };
         }
         relSort = toMongoSort(spec.orderBy);
         relSkip = typeof spec.skip === "number" ? spec.skip : 0;
@@ -1027,7 +1241,7 @@ async function resolveInclude(modelName, doc, include) {
       if (spec && typeof spec === "object" && spec !== true) {
         const mapped = [];
         for (const relDoc of cleanDocs) {
-          mapped.push(await resolveSelectAndInclude(relation.model, relDoc, spec));
+          mapped.push(await resolveSelectAndInclude(relation.model, relDoc, spec, session));
         }
         output[field] = mapped;
       } else {
@@ -1039,7 +1253,7 @@ async function resolveInclude(modelName, doc, include) {
   return output;
 }
 
-async function resolveSelect(modelName, doc, select) {
+async function resolveSelect(modelName, doc, select, session = null) {
   if (!select || !doc) {
     return doc;
   }
@@ -1048,7 +1262,7 @@ async function resolveSelect(modelName, doc, select) {
 
   for (const [field, spec] of Object.entries(select)) {
     if (field === "_count") {
-      output._count = await resolveCount(modelName, doc, spec);
+      output._count = await resolveCount(modelName, doc, spec, session);
       continue;
     }
 
@@ -1061,19 +1275,19 @@ async function resolveSelect(modelName, doc, select) {
     }
 
     // Handle relation in select
-    const relCollection = getCollection(relation.model);
+    const relCollection = getCollection(relation.model, session);
     const relationFilter = buildRelationLookupFilter(relation, doc);
 
     if (relation.type === "one") {
       const related = await relCollection.findOne(relationFilter);
       const cleanRelated = cleanDoc(related);
-      output[field] = spec === true ? cleanRelated : await resolveSelectAndInclude(relation.model, cleanRelated, spec || {});
+      output[field] = spec === true ? cleanRelated : await resolveSelectAndInclude(relation.model, cleanRelated, spec || {}, session);
     } else {
       const rawDocs = await relCollection.find(relationFilter).toArray();
       const cleanDocs = rawDocs.map(cleanDoc);
       const mapped = [];
       for (const relDoc of cleanDocs) {
-        mapped.push(spec === true ? relDoc : await resolveSelectAndInclude(relation.model, relDoc, spec || {}));
+        mapped.push(spec === true ? relDoc : await resolveSelectAndInclude(relation.model, relDoc, spec || {}, session));
       }
       output[field] = mapped;
     }
@@ -1082,7 +1296,7 @@ async function resolveSelect(modelName, doc, select) {
   return output;
 }
 
-async function resolveCount(modelName, doc, countSpec) {
+async function resolveCount(modelName, doc, countSpec, session = null) {
   if (!countSpec || typeof countSpec !== "object") {
     return {};
   }
@@ -1097,13 +1311,17 @@ async function resolveCount(modelName, doc, countSpec) {
       continue;
     }
 
-    const relCollection = getCollection(relation.model);
+    const relCollection = getCollection(relation.model, session);
     let countFilter = buildRelationLookupFilter(relation, doc);
 
     if (spec && typeof spec === "object" && spec.where) {
-      const additionalFilter = toMongoFilter(relation.model, spec.where);
-      const { cleanFilter } = extractRelationFilters(additionalFilter);
-      countFilter = { ...countFilter, ...cleanFilter };
+      // Resolve relation filters instead of discarding them (see resolveInclude).
+      const additionalFilter = await resolveRelationFilters(
+        relation.model,
+        toMongoFilter(relation.model, spec.where),
+        session
+      );
+      countFilter = { ...countFilter, ...additionalFilter };
     }
 
     out[relationName] = await relCollection.countDocuments(countFilter);
@@ -1112,7 +1330,7 @@ async function resolveCount(modelName, doc, countSpec) {
   return out;
 }
 
-async function resolveSelectAndInclude(modelName, doc, args = {}) {
+async function resolveSelectAndInclude(modelName, doc, args = {}, session = null) {
   if (!doc) {
     return null;
   }
@@ -1120,11 +1338,11 @@ async function resolveSelectAndInclude(modelName, doc, args = {}) {
   let output = doc;
 
   if (args.select) {
-    output = await resolveSelect(modelName, doc, args.select);
+    output = await resolveSelect(modelName, doc, args.select, session);
   }
 
   if (args.include) {
-    output = await resolveInclude(modelName, output, args.include);
+    output = await resolveInclude(modelName, output, args.include, session);
   }
 
   return output;
@@ -1137,7 +1355,7 @@ async function resolveSelectAndInclude(modelName, doc, args = {}) {
 // instead of loading entire collections.
 // ---------------------------------------------------------------------------
 
-async function filterByRelations(modelName, docs, relationFilters) {
+async function filterByRelations(modelName, docs, relationFilters, session = null) {
   if (Object.keys(relationFilters).length === 0) {
     return docs;
   }
@@ -1153,7 +1371,7 @@ async function filterByRelations(modelName, docs, relationFilters) {
         continue;
       }
 
-      const relCollection = getCollection(relation.model);
+      const relCollection = getCollection(relation.model, session);
       const relationFilter = buildRelationLookupFilter(relation, doc);
 
       if (filterSpec && typeof filterSpec === "object") {
@@ -1241,6 +1459,7 @@ async function collectRelationFilteredDocuments({
   sort,
   skip = 0,
   take = null,
+  session = null,
 }) {
   const maxCandidates = getRelationFilterMaxCandidates();
   const batchSize = getRelationFilterBatchSize();
@@ -1267,7 +1486,7 @@ async function collectRelationFilteredDocuments({
     }
 
     const doc = cleanDoc(rawDoc);
-    const matches = await filterByRelations(modelName, [doc], relations);
+    const matches = await filterByRelations(modelName, [doc], relations, session);
     if (matches.length === 0) {
       continue;
     }
@@ -1298,17 +1517,33 @@ function buildScalarProjection(modelName, select) {
   if (!select || typeof select !== "object") return null;
   const projection = { _id: 1 };
   for (const [field, spec] of Object.entries(select)) {
+    if (!spec) continue;
     if (field === "_count" || (RELATIONS[modelName] && RELATIONS[modelName][field])) return null;
     if (spec) projection[toDocumentFieldName(field)] = 1;
   }
   return projection;
 }
 
+// A single-document `update`/`delete` with an empty filter would silently
+// mutate/remove the FIRST document in the collection (Prisma throws P2017).
+// Guard against that footgun.
+function assertNonEmptyWhere(modelName, operation, where) {
+  if (!where || typeof where !== "object" || Array.isArray(where) || Object.keys(where).length === 0) {
+    const error = new Error(
+      `An invalid value was provided for an argument on \`${modelName}.${operation}\`. ` +
+        "The operation requires a non-empty where filter."
+    );
+    error.code = "P2017";
+    error.statusCode = 400;
+    error.details = { model: modelName, operation };
+    throw error;
+  }
+}
+
 function modelClient(modelName, options = {}) {
   // When a session is supplied every collection handle used below joins that
   // session, so the operation genuinely participates in the transaction.
   const session = options.session || null;
-
   return {
     // Compatibility helper: some controllers expect a Mongoose-like
     // `findOne(...).lean()` chain. Provide a minimal shim so existing
@@ -1325,7 +1560,7 @@ function modelClient(modelName, options = {}) {
       await ensureConnected();
       const collection = getCollection(modelName, session);
       const mongoFilter = toMongoFilter(modelName, args.where);
-      const resolvedFilter = await resolveRelationFilters(modelName, mongoFilter);
+      const resolvedFilter = await resolveRelationFilters(modelName, mongoFilter, session);
       const { cleanFilter, relations } = extractRelationFilters(resolvedFilter);
       const sort = toMongoSort(args.orderBy);
 
@@ -1340,6 +1575,11 @@ function modelClient(modelName, options = {}) {
           cursor = cursor.skip(args.skip);
         }
         if (typeof args.take === "number") {
+          // Mongo treats limit(0) as "no limit" — a take of 0 must return
+          // nothing (matching the relation path), and negative take is invalid.
+          if (args.take <= 0) {
+            return [];
+          }
           cursor = cursor.limit(args.take);
         }
 
@@ -1347,7 +1587,7 @@ function modelClient(modelName, options = {}) {
         const docs = rawDocs.map(cleanDoc);
         const out = [];
         for (const doc of docs) {
-          out.push(await resolveSelectAndInclude(modelName, doc, args));
+          out.push(await resolveSelectAndInclude(modelName, doc, args, session));
         }
         return out;
       }
@@ -1361,11 +1601,12 @@ function modelClient(modelName, options = {}) {
         sort,
         skip: args.skip,
         take: args.take,
+        session,
       });
 
       const out = [];
       for (const doc of filtered) {
-        out.push(await resolveSelectAndInclude(modelName, doc, args));
+        out.push(await resolveSelectAndInclude(modelName, doc, args, session));
       }
       return out;
     },
@@ -1380,7 +1621,7 @@ function modelClient(modelName, options = {}) {
       const collection = getCollection(modelName, session);
       const normalizedWhere = normalizeCompoundWhere(modelName, args.where || {});
       const mongoFilter = toMongoFilter(modelName, normalizedWhere);
-      const resolvedFilter = await resolveRelationFilters(modelName, mongoFilter);
+      const resolvedFilter = await resolveRelationFilters(modelName, mongoFilter, session);
       const { cleanFilter } = extractRelationFilters(resolvedFilter);
 
       const rawDoc = await collection.findOne(cleanFilter);
@@ -1388,7 +1629,7 @@ function modelClient(modelName, options = {}) {
       if (!doc) {
         return null;
       }
-      return resolveSelectAndInclude(modelName, doc, args);
+      return resolveSelectAndInclude(modelName, doc, args, session);
     },
 
     async create(args = {}) {
@@ -1414,7 +1655,7 @@ function modelClient(modelName, options = {}) {
 
       await collection.insertOne(doc);
       const clean = cleanDoc(doc);
-      return resolveSelectAndInclude(modelName, clean, args);
+      return resolveSelectAndInclude(modelName, clean, args, session);
     },
 
     async createMany(args = {}) {
@@ -1459,8 +1700,9 @@ function modelClient(modelName, options = {}) {
       await ensureConnected();
       const collection = getCollection(modelName, session);
       const normalizedWhere = normalizeCompoundWhere(modelName, args.where || {});
+      assertNonEmptyWhere(modelName, "update", normalizedWhere);
       const mongoFilter = toMongoFilter(modelName, normalizedWhere);
-      const resolvedFilter = await resolveRelationFilters(modelName, mongoFilter);
+      const resolvedFilter = await resolveRelationFilters(modelName, mongoFilter, session);
       const { cleanFilter } = extractRelationFilters(resolvedFilter);
 
       const updateData = {
@@ -1484,14 +1726,14 @@ function modelClient(modelName, options = {}) {
       }
 
       const clean = cleanDoc(updatedDoc);
-      return resolveSelectAndInclude(modelName, clean, args);
+      return resolveSelectAndInclude(modelName, clean, args, session);
     },
 
     async updateMany(args = {}) {
       await ensureConnected();
       const collection = getCollection(modelName, session);
       const mongoFilter = toMongoFilter(modelName, args.where);
-      const resolvedFilter = await resolveRelationFilters(modelName, mongoFilter);
+      const resolvedFilter = await resolveRelationFilters(modelName, mongoFilter, session);
       const { cleanFilter, relations } = extractRelationFilters(resolvedFilter);
 
       if (Object.keys(relations).length > 0) {
@@ -1501,6 +1743,7 @@ function modelClient(modelName, options = {}) {
           collection,
           cleanFilter,
           relations,
+          session,
         });
         const ids = filtered.map((d) => d.id);
         if (ids.length === 0) {
@@ -1510,22 +1753,23 @@ function modelClient(modelName, options = {}) {
           { _id: { $in: normalizeLookupValue("id", ids) } },
           { $set: { ...normalizeDocumentForWrite(args.data || {}), updatedAt: new Date() } }
         );
-        return { count: result.modifiedCount || 0 };
+        return { count: result.matchedCount ?? result.modifiedCount ?? 0 };
       }
 
       const result = await collection.updateMany(
         cleanFilter,
         { $set: { ...normalizeDocumentForWrite(args.data || {}), updatedAt: new Date() } }
       );
-      return { count: result.modifiedCount || 0 };
+      return { count: result.matchedCount ?? result.modifiedCount ?? 0 };
     },
 
     async delete(args = {}) {
       await ensureConnected();
       const collection = getCollection(modelName, session);
       const normalizedWhere = normalizeCompoundWhere(modelName, args.where || {});
+      assertNonEmptyWhere(modelName, "delete", normalizedWhere);
       const mongoFilter = toMongoFilter(modelName, normalizedWhere);
-      const resolvedFilter = await resolveRelationFilters(modelName, mongoFilter);
+      const resolvedFilter = await resolveRelationFilters(modelName, mongoFilter, session);
       const { cleanFilter } = extractRelationFilters(resolvedFilter);
 
       const existing = await collection.findOne(cleanFilter);
@@ -1541,7 +1785,7 @@ function modelClient(modelName, options = {}) {
       await ensureConnected();
       const collection = getCollection(modelName, session);
       const mongoFilter = toMongoFilter(modelName, args.where);
-      const resolvedFilter = await resolveRelationFilters(modelName, mongoFilter);
+      const resolvedFilter = await resolveRelationFilters(modelName, mongoFilter, session);
       const { cleanFilter, relations } = extractRelationFilters(resolvedFilter);
 
       if (Object.keys(relations).length > 0) {
@@ -1550,6 +1794,7 @@ function modelClient(modelName, options = {}) {
           collection,
           cleanFilter,
           relations,
+          session,
         });
         const ids = filtered.map((d) => d.id);
         if (ids.length === 0) {
@@ -1569,7 +1814,7 @@ function modelClient(modelName, options = {}) {
       const normalizedWhere = normalizeCompoundWhere(modelName, args.where || {});
 
       const mongoFilter = toMongoFilter(modelName, normalizedWhere);
-      const resolvedFilter = await resolveRelationFilters(modelName, mongoFilter);
+      const resolvedFilter = await resolveRelationFilters(modelName, mongoFilter, session);
       const { cleanFilter, relations } = extractRelationFilters(resolvedFilter);
 
       if (Object.keys(relations).length > 0) {
@@ -1624,7 +1869,7 @@ function modelClient(modelName, options = {}) {
           ? result.value
           : result;
 
-        return resolveSelectAndInclude(modelName, cleanDoc(updatedDoc), args);
+        return resolveSelectAndInclude(modelName, cleanDoc(updatedDoc), args, session);
       } catch (error) {
         if (error?.code !== 11000) {
           throw error;
@@ -1643,7 +1888,7 @@ function modelClient(modelName, options = {}) {
         const updatedDoc = updated && typeof updated === "object" && "value" in updated
           ? updated.value
           : updated;
-        return resolveSelectAndInclude(modelName, cleanDoc(updatedDoc), args);
+        return resolveSelectAndInclude(modelName, cleanDoc(updatedDoc), args, session);
       }
     },
 
@@ -1651,7 +1896,7 @@ function modelClient(modelName, options = {}) {
       await ensureConnected();
       const collection = getCollection(modelName, session);
       const mongoFilter = toMongoFilter(modelName, args.where);
-      const resolvedFilter = await resolveRelationFilters(modelName, mongoFilter);
+      const resolvedFilter = await resolveRelationFilters(modelName, mongoFilter, session);
       const { cleanFilter, relations } = extractRelationFilters(resolvedFilter);
 
       if (Object.keys(relations).length > 0) {
@@ -1660,6 +1905,7 @@ function modelClient(modelName, options = {}) {
           collection,
           cleanFilter,
           relations,
+          session,
         });
         return filtered.length;
       }
@@ -1671,7 +1917,7 @@ function modelClient(modelName, options = {}) {
       await ensureConnected();
       const collection = getCollection(modelName, session);
       const mongoFilter = toMongoFilter(modelName, args.where);
-      const resolvedFilter = await resolveRelationFilters(modelName, mongoFilter);
+      const resolvedFilter = await resolveRelationFilters(modelName, mongoFilter, session);
       const { cleanFilter } = extractRelationFilters(resolvedFilter);
       const by = Array.isArray(args.by) ? args.by : [];
 
@@ -1777,6 +2023,7 @@ dbClient.$transaction = async (payload) => {
     // the callback directly rather than opening a session that is guaranteed to
     // fail.
     if (!transactionsSupported) {
+      if (env.nodeEnv === "production") throw new Error("Database transactions required");
       return payload(dbClient);
     }
 
@@ -1792,6 +2039,7 @@ dbClient.$transaction = async (payload) => {
     } catch (error) {
       const unsupported =
         error.codeName === "IllegalOperation" ||
+        error.message?.includes("does not support retryable writes") ||
         error.message?.includes("Transaction numbers") ||
         error.message?.includes("replica set") ||
         error.code === 20;
@@ -1799,10 +2047,8 @@ dbClient.$transaction = async (payload) => {
       // Transactions are unsupported on standalone mongod. That is fine for dev
       // and CI; in production it must fail loudly rather than silently degrade.
       if (unsupported) {
+        if (env.nodeEnv === "production") throw error;
         transactionsSupported = false;
-        if (env.nodeEnv === "production") {
-          throw error;
-        }
         return payload(dbClient);
       }
       throw error;

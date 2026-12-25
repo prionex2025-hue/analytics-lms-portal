@@ -217,9 +217,9 @@ const requireSameCollege = (fieldName = "collegeId") =>
     const bodyCollegeId = req.body?.[fieldName];
     const paramsCollegeId = req.params?.[fieldName];
     const queryCollegeId = req.query?.[fieldName];
-    const candidate = bodyCollegeId || paramsCollegeId || queryCollegeId;
-
-    if (candidate && req.collegeId && String(candidate) !== String(req.collegeId)) {
+    const candidates = [bodyCollegeId, paramsCollegeId, queryCollegeId];
+    if (req.collegeId && candidates.some((value) => value != null &&
+      (typeof value !== "string" || value !== String(req.collegeId)))) {
       throw new ApiError(403, "Cross-college access denied");
     }
 

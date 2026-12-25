@@ -64,6 +64,11 @@ const run = async () => {
           passedOutYear: 1,
           passoutCohortId: 1,
           collegeId: 1,
+          passoutAt: 1,
+          passoutReason: 1,
+          archivedAt: 1,
+          disabledAt: 1,
+          disabledReason: 1,
         },
       }
     )
@@ -99,6 +104,16 @@ const run = async () => {
       if (year != null && Number(student.passoutYear) !== year) {
         set.passoutYear = year;
         plan.yearBackfills += 1;
+      }
+
+      // Use an existing lifecycle timestamp when available; never fabricate a
+      // historical effective date for records that do not have one.
+      if (!student.passoutAt) {
+        const passoutAt = student.archivedAt || student.disabledAt || null;
+        if (passoutAt) set.passoutAt = passoutAt;
+      }
+      if (!student.passoutReason && String(student.disabledReason || "").trim().toUpperCase() === "PASSOUT") {
+        set.passoutReason = "PASSOUT";
       }
     }
 

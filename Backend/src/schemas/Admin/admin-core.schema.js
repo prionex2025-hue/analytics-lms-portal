@@ -277,15 +277,40 @@ const passoutEligibleQuerySchema = z.object({
   }),
 });
 
+const passoutRecordsQuerySchema = z.object({
+  body: z.object({}).optional().default({}),
+  params: z.object({}).optional().default({}),
+  query: z.object({
+    year: z.coerce.number().int().min(2000).max(2100).optional(),
+    departmentId: idSchema.optional(),
+    batchId: idSchema.optional(),
+    search: z.string().trim().max(120).optional(),
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(20),
+  }),
+});
+
 const passoutPreviewSchema = z.object({
   body: z.object({
     passoutYear: z.coerce.number().int().min(2000).max(2100),
     departmentId: idSchema.optional(),
     batchId: idSchema.optional(),
+    batchIds: z.array(idSchema).max(100).optional().default([]),
     studentIds: z.array(idSchema).max(5000).optional().default([]),
     scopeType: z.enum(["INDIVIDUAL", "BATCH", "YEAR"]).default("INDIVIDUAL"),
     page: z.coerce.number().int().min(1).optional().default(1),
     limit: z.coerce.number().int().min(1).max(100).optional().default(50),
+  }),
+  params: z.object({}).optional().default({}),
+  query: z.object({}).optional().default({}),
+});
+
+const passoutReverseSchema = z.object({
+  body: z.object({
+    studentIds: z.array(idSchema).min(1).max(5000),
+    departmentId: idSchema.optional(),
+    reason: z.string().trim().min(3).max(500),
+    confirmation: z.literal(true),
   }),
   params: z.object({}).optional().default({}),
   query: z.object({}).optional().default({}),
@@ -300,6 +325,7 @@ const passoutPromoteSchema = z.object({
     scopeType: z.enum(["INDIVIDUAL", "BATCH", "YEAR"]).default("INDIVIDUAL"),
     reason: z.string().trim().min(3).max(500),
     confirmation: z.literal(true),
+    previewHash: z.string().length(64).optional(),
     inProgressAttemptPolicy: z.enum(["SKIP", "ALLOW"]).default("SKIP"),
   }),
   params: z.object({}).optional().default({}),
@@ -669,8 +695,10 @@ module.exports = {
   studentBulkImportSchema,
   promoteStudentsYearSchema,
   passoutEligibleQuerySchema,
+  passoutRecordsQuerySchema,
   passoutPreviewSchema,
   passoutPromoteSchema,
+  passoutReverseSchema,
   passoutJobParamSchema,
   passoutApprovalSchema,
   studentBulkImportJobParamSchema,

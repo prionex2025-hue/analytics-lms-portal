@@ -43,6 +43,7 @@ export const SUPER_ADMIN_NAV_GROUPS = [
       { to: "/super-admin/admins", label: "Admins", icon: ShieldUser },
       { to: "/super-admin/students", label: "Students", icon: Users },
       { to: "/super-admin/passout", label: "Passout Management", icon: Archive, permissions: ["manage_platform"] },
+      { to: "/super-admin/passout-records", label: "Passout Records", icon: Archive },
 
     ],
   },

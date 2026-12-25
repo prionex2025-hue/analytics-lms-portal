@@ -1,4 +1,5 @@
-import { httpClient, toApiError } from "@/services/httpClient";
+import { nextAnswerRevision } from "@/services/answerRevision";
+import { httpClient, toApiError, performStudentTokenRefresh } from "@/services/httpClient";
 
 const withServerTime = (response) => ({
   data: response?.data,
@@ -65,6 +66,15 @@ const fetchAttemptSessionDirect = async (attemptId) => {
 const startAttemptInFlight = new Map();
 let activeAttemptsInFlight = null;
 const testSessionInFlight = new Map();
+const confirmedSubmission = (response) => {
+  if (response.status === 202 || response.data?.inProgress || response.data?.submission?.status === "GRADING") {
+    const error = new Error("Submission is processing. Waiting for confirmation.");
+    error.response = { status: 202, data: { code: "GRADING", message: error.message }, headers: { "retry-after": "2" } };
+    throw error;
+  }
+  return response.data;
+};
+
 const submitAttemptInFlight = new Map();
 
 const dedupeChangedAnswers = (items = []) => {
@@ -115,7 +125,7 @@ export const studentApi = {
 
   refreshSession: async (payload = {}) => {
     try {
-      const response = await httpClient.post("/auth/refresh", payload);
+      const response = Object.keys(payload).length ? await httpClient.post("/auth/refresh", payload) : await performStudentTokenRefresh();
       return withServerTime(response).data;
     } catch (error) {
       throw toApiError(error);
@@ -324,12 +334,10 @@ export const studentApi = {
           throw parsed;
         }
 
-        try {
-          const legacyResponse = await httpClient.post("/attempts/start", { test_id });
-          return withServerTime(legacyResponse).data;
-        } catch (legacyError) {
-          throw toApiError(legacyError);
-        }
+        // The legacy POST /attempts/start fallback was removed: that route does
+        // not exist, so it only replaced the real 404 ("test not found/hidden")
+        // with a generic "Route not found".
+        throw parsed;
       }
     })();
 
@@ -359,7 +367,10 @@ export const studentApi = {
           session = await studentApi.getTestSession(testId);
         } catch (error) {
           const parsed = error?.status ? error : toApiError(error);
-          if (parsed.status === 409 && parsed.code === "ACTIVE_SESSION_EXISTS") {
+          if (
+            parsed.status === 409 &&
+            ["ACTIVE_SESSION_EXISTS", "NO_ACTIVE_SESSION", "SESSION_SUBMISSION_MISMATCH"].includes(parsed.code)
+          ) {
             return await fetchAttemptSessionDirect(attemptId);
           }
 
@@ -398,6 +409,7 @@ export const studentApi = {
             httpClient.post(`/tests/${testId}/answer`, {
             submissionId: attemptId,
             questionId: item.question_id,
+            revision: nextAnswerRevision(),
             selectedOption: item.selected_option ?? null,
             selectedOptions: item.selected_options ?? null,
             answerText: item.answer_text ?? null,
@@ -452,7 +464,7 @@ export const studentApi = {
           reason,
           clientSessionId: getOrCreateTestClientId(),
         }, { headers: testSessionHeaders() });
-        return response.data;
+        return confirmedSubmission(response);
       } catch (error) {
         const parsed = toApiError(error);
         if (parsed.status !== 404 && parsed.status !== 400) {
@@ -461,7 +473,7 @@ export const studentApi = {
 
         try {
           const response = await httpClient.post(`/attempts/${attemptId}/submit`, { reason });
-          return response.data;
+          return confirmedSubmission(response);
         } catch (legacyError) {
           throw toApiError(legacyError);
         }
@@ -500,7 +512,7 @@ export const studentApi = {
         },
         { headers: testSessionHeaders() }
       );
-      return response.data;
+      return confirmedSubmission(response);
     } catch (error) {
       const parsed = toApiError(error);
       if (parsed.status !== 404 && parsed.status !== 400) {
@@ -512,7 +524,7 @@ export const studentApi = {
           { fromModuleKey, clientSessionId: getOrCreateTestClientId() },
           { headers: testSessionHeaders() }
         );
-        return response.data;
+        return confirmedSubmission(response);
       } catch (legacyError) {
         throw toApiError(legacyError);
       }
@@ -562,6 +574,8 @@ export const studentApi = {
  
   reportAttemptViolation: async ({ attemptId, testId, type, metadata }) => {
     const clientSessionId = getOrCreateTestClientId();
+    const eventId = globalThis.crypto?.randomUUID?.() || getOrCreateTestClientId() + "-" + nextAnswerRevision();
+    metadata = { ...metadata, eventId };
     const postPrimary = () =>
       testId
         ? httpClient.post(`/tests/${testId}/violation`, { submissionId: attemptId, type, metadata, clientSessionId }, { headers: testSessionHeaders() })

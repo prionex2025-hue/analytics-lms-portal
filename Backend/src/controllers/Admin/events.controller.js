@@ -149,7 +149,10 @@ const getEvents = asyncHandler(async (req, res) => {
     return {
       ...event,
       registrantCount: registrants.length,
-      spotsLeft: Math.max(Number(event.registrationLimit || 0) - registrants.length, 0),
+      spotsLeft:
+        Number(event.registrationLimit || 0) > 0
+          ? Math.max(Number(event.registrationLimit) - registrants.length, 0)
+          : null,
     };
   });
 

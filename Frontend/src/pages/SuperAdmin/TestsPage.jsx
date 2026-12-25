@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { useDispatch, useSelector } from "react-redux";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { openTestCreationDialog, openTestEditDialog, setTestCreationContext } from "@/features/Admin/testCreationSlice";
+import { formatTestAudience } from "@/lib/testAudience";
 import { fetchSuperColleges } from "@/features/SuperAdmin/superAdminPanelSlice";
 import { superAdminApi } from "@/services/api";
 import { Button } from "@/components/ui/button";
@@ -54,15 +55,6 @@ const normalizeStatus = (status) => {
 const getAssignedDepartmentIds = (test) => {
   const ids = Array.isArray(test?.assignedTo) ? test.assignedTo : [];
   return [...new Set(ids.filter(Boolean).map((id) => String(id)))];
-};
-
-const getAssignedDepartmentNames = (test, nameById) => {
-  const ids = getAssignedDepartmentIds(test);
-  if (!ids.length) {
-    return [];
-  }
-
-  return ids.map((id) => nameById[id] || "Unknown Department");
 };
 
 const transitionsForStatus = (status) => {
@@ -540,11 +532,9 @@ export default function TestsPage() {
       header: "Assigned to",
       className: "max-w-56",
       cell: (test) => {
-        const names = getAssignedDepartmentNames(test, departmentNameById);
-        return names.length ? (
-          <span className="line-clamp-2 text-xs text-text-secondary" title={names.join(", ")}>{names.join(", ")}</span>
-        ) : (
-          <span className="text-text-secondary">-</span>
+        const label = formatTestAudience(test, { departmentNameById });
+        return (
+          <span className="line-clamp-2 text-xs text-text-secondary" title={label}>{label}</span>
         );
       },
     },

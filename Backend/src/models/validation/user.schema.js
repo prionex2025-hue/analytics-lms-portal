@@ -25,11 +25,13 @@ const UserValidationSchema = new mongoose.Schema(
       ],
       set: normalizeLowerEnumValue,
     },
-    password: { type: String, trim: true, minlength: 8, default: undefined },
+
     collegeId: { type: String, default: null, validate: optionalReferenceValidator },
     departmentId: { type: String, default: null, validate: optionalReferenceValidator },
     batchId: { type: String, default: null, validate: optionalReferenceValidator },
-    year: { type: Number, required: true, min: 1, max: 4 },
+    year: { type: Number, default: 1, min: 1, max: 24 },
+    primaryEnrollmentId: { type: String, default: null, validate: optionalReferenceValidator, index: true },
+    batchIds: { type: [String], default: [] },
     isActive: { type: Boolean, default: true },
     lifecycleStatus: {
       type: String,
@@ -43,8 +45,12 @@ const UserValidationSchema = new mongoose.Schema(
     },
     disabledAt: { type: Date, default: null },
     passoutYear: { type: Number, min: 2000, max: 2100, default: null },
+    passoutAt: { type: Date, default: null },
+    passoutReason: { type: String, maxlength: 500, default: null },
+    lastPassoutYear: { type: Number, min: 2000, max: 2100, default: null },
+    lastPassoutAt: { type: Date, default: null },
     expectedPassoutYear: { type: Number, required: false, min: 2000, max: 2100, default: null },
-    expectedPassoutMonth: { type: Number, enum: [3], default: 3 },
+    expectedPassoutMonth: { type: Number, min: 1, max: 12, default: 3 },
     studentStatus: { type: String, enum: ["ACTIVE", "PASSOUT"], default: "ACTIVE" },
     archivedAt: { type: Date, default: null },
     archivedBy: { type: String, default: null, validate: optionalReferenceValidator },
@@ -57,7 +63,7 @@ const UserValidationSchema = new mongoose.Schema(
   }
 );
 
-UserValidationSchema.pre("validate", function normalizeRole(next) {
+UserValidationSchema.pre("validate", function normalizeRole() {
   if (this.role) {
     this.role = normalizeLowerEnumValue(this.role);
   }
@@ -85,7 +91,6 @@ UserValidationSchema.pre("validate", function normalizeRole(next) {
     }
   }
 
-  next();
 });
 
 module.exports = mongoose.models.UserValidation || mongoose.model("UserValidation", UserValidationSchema);

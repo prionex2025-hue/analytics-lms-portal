@@ -1,3 +1,4 @@
+const { reportEnd } = require("../../services/report-limits");
 const mongoose = require("mongoose");
 
 const models = require("../../models");
@@ -280,7 +281,7 @@ const getSuperReportAnalytics = asyncHandler(async (req, res) => {
   };
   const studentLifecycleWhere = buildStudentLifecycleWhere(reportScopeFilters);
   const dateFrom = toValidDate(req.query.dateFrom);
-  const dateTo = toValidDate(req.query.dateTo);
+  const dateTo = reportEnd(req.query.dateTo);
 
   if (!collegeId) {
     throw new ApiError(400, "Select a college before viewing super admin report analytics");
@@ -537,6 +538,10 @@ const getSuperReportAnalytics = asyncHandler(async (req, res) => {
       return a.rank - b.rank;
     });
 
+  // Attempt-weighted mean over reportable submissions — identical denominator
+  // to the Mongo facet aggregation (report-analytics-aggregation.service
+  // `overall.avgScore`) and to the Admin deep-dive, matching the UI hint
+  // ("N submissions"). See also Admin/reports.controller.js buildReportAnalyticsPayload.
   const avgScore = scopedSubmissions.length
     ? scopedSubmissions.reduce((sum, submission) => sum + getScorePercent(submission), 0) / scopedSubmissions.length
     : 0;
@@ -768,7 +773,7 @@ const buildSuperReportTestsPayload = async (req, { all = false } = {}) => {
     passoutCohortId: normalizeOptionalId(req.query.passoutCohortId),
   };
   const dateFrom = toValidDate(req.query.dateFrom);
-  const dateTo = toValidDate(req.query.dateTo);
+  const dateTo = reportEnd(req.query.dateTo);
 
   if (!collegeId) {
     throw new ApiError(400, "Select a college before viewing test reports");
@@ -967,7 +972,7 @@ const getSuperReportTableDashboard = asyncHandler(async (req, res) => {
   };
   const studentLifecycleWhere = buildStudentLifecycleWhere(reportScopeFilters);
   const dateFrom = toValidDate(req.query.dateFrom);
-  const dateTo = toValidDate(req.query.dateTo);
+  const dateTo = reportEnd(req.query.dateTo);
   const page = Math.max(Number(req.query.page || 1), 1);
   const limit = Math.min(Math.max(Number(req.query.limit || 10), 1), 100);
   const sortBy = String(req.query.sortBy || "date");

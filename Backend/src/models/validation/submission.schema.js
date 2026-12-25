@@ -25,6 +25,13 @@ const SubmissionValidationSchema = new mongoose.Schema(
     violationLimit: { type: Number, min: 1, default: 20 },
     isAutoSubmitted: { type: Boolean, default: false },
     metadata: { type: mongoose.Schema.Types.Mixed, default: {} },
+    departmentId: { type: String, default: null, index: true },
+    batchId: { type: String, default: null, index: true },
+    programmeId: { type: String, default: null, index: true },
+    curriculumVersionId: { type: String, default: null },
+    sectionId: { type: String, default: null },
+    enrollmentId: { type: String, default: null, index: true },
+    academicSnapshot: { type: mongoose.Schema.Types.Mixed, default: null },
   },
   {
     _id: false,

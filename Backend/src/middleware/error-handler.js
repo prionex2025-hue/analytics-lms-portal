@@ -16,6 +16,7 @@ const DB_UNAVAILABLE_ERROR_NAMES = new Set([
   "MongoNotConnectedError",
   "MongoTopologyClosedError",
   "MongoPoolClearedError",
+  "MongoWaitQueueTimeoutError",
 ]);
 
 const getRequestId = (req) => req.id || req.headers["x-request-id"] || null;
@@ -71,10 +72,10 @@ const errorHandler = (error, _req, res, _next) => {
       requestId,
       method: _req.method,
       path: logPath,
-      reason: error?.message,
+      reason: error?.name,
     });
   } else if (statusCode >= 500) {
-    console.error(`[api-error] request_id=${requestId || "-"} ${_req.method} ${logPath}`, error);
+    console.error(`[api-error] request_id=${requestId || "-"} ${_req.method} ${logPath}`, error?.name);
   }
 
   // Never leak raw internals (Mongoose CastError paths, stack-derived messages,

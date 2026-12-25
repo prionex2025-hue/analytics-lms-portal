@@ -17,6 +17,12 @@ const mockEnv = {
     examSessionWindowMs: 30_000,
     examSessionMax: 30,
   },
+  redis: {
+    enabled: false,
+    connectTimeoutMs: 1000,
+    keepAliveMs: 1000,
+    maxRetryDelayMs: 1000,
+  },
 };
 
 const mockControllers = {
@@ -77,6 +83,7 @@ const loadRouteWithLimiterSpy = (routeModulePath) => {
     },
   }));
   jest.doMock("../../utils/http", () => ({
+    asyncHandler: (fn) => fn,
     ApiError: class ApiError extends Error {
       constructor(statusCode, message, details = null, code = "API_ERROR") {
         super(message);

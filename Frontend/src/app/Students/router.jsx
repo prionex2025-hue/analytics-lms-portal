@@ -12,6 +12,7 @@ import {
   setSessionConflict,
 } from "@/features/Students/authSlice";
 import { injectReducer } from "@/app/store";
+import { queryClient } from "@/app/queryClient";
 import OfflineBanner from "@/components/common/OfflineBanner";
 import IdleSessionTimeout from "@/components/common/IdleSessionTimeout";
 import LoginPage from "@/pages/Students/LoginPage";
@@ -24,6 +25,14 @@ const STUDENT_REFRESH_TOKEN_KEY = "student_refresh_token";
 const STUDENT_SESSION_ID_KEY = "student_session_id";
 const LEGACY_SESSION_KEY = "session_id";
 const STUDENT_USER_KEY = "student_user";
+
+const clearStudentClientState = () => {
+  try {
+    queryClient.clear();
+  } catch {
+    // Ignore cache clear failures; auth state is still authoritative.
+  }
+};
 
 const safeWriteStorage = (key, value) => {
   try {
@@ -156,6 +165,13 @@ function AuthBootstrap() {
   }, [accessToken, dispatch]);
 
   useEffect(() => {
+    const expire = (event) => {
+      if (event.detail?.scope !== "student") return;
+      clearStudentAuth();
+      clearStudentClientState();
+      dispatch(sessionExpired());
+    };
+    window.addEventListener("lms:session-expired", expire);
     registerAuthInterceptorHandlers({
       onRefreshSuccess: (payload) => {
         persistStudentAuth(payload || {});
@@ -167,12 +183,17 @@ function AuthBootstrap() {
         }
 
         clearStudentAuth();
+        clearStudentClientState();
         dispatch(sessionExpired());
       },
       onAccountInactive: () => {
         dispatch(accountInactiveDetected());
       },
     });
+    return () => {
+      window.removeEventListener("lms:session-expired", expire);
+      registerAuthInterceptorHandlers({ onRefreshSuccess: null, onRefreshFailure: null, onAccountInactive: null });
+    };
   }, [dispatch]);
 
   useEffect(() => {
@@ -236,9 +257,9 @@ function ProtectedRoute() {
 
 function PublicOnlyRoute() {
   const user = useSelector((state) => state.auth.user);
-  const location = useLocation();
-  const from = location.state?.from;
-  return user ? <Navigate to={from || "/resume"} replace /> : <Outlet />;
+  // Never reuse a previous account's protected-route location (e.g. /results/:id)
+  // after a fresh login. Always land on the neutral resume/dashboard flow.
+  return user ? <Navigate to="/resume" replace /> : <Outlet />;
 }
 
 const router = createBrowserRouter([

@@ -1,4 +1,5 @@
 const mongoose = require("mongoose");
+const crypto = require("crypto");
 const {
   normalizeUpperEnumValue,
   referenceValidator,
@@ -95,14 +96,12 @@ function normalizeCorrectAnswer(answer, type) {
   return normalized;
 }
 
+// Fingerprint hash. Must stay byte-identical across every copy of this helper
+// (question.schema.js, clone.service.js, Admin/SuperAdmin tests controllers,
+// duplicate-detection.service.js): the writers and the duplicate matcher have
+// to agree on the stored `question.fingerprint` format.
 function hashString(str) {
-  let hash = 0;
-  for (let i = 0; i < str.length; i++) {
-    const char = str.charCodeAt(i);
-    hash = ((hash << 5) - hash) + char;
-    hash = hash & hash;
-  }
-  return Math.abs(hash).toString(36);
+  return crypto.createHash("sha256").update(String(str), "utf8").digest("hex");
 }
 
 function generateQuestionFingerprint(doc) {
@@ -120,7 +119,7 @@ function generateQuestionFingerprint(doc) {
   return `${promptHash}:${optionsHash}:${correctHash}`;
 }
 
-QuestionValidationSchema.pre("validate", function normalizeQuestionFields(next) {
+QuestionValidationSchema.pre("validate", function normalizeQuestionFields() {
   if (this.type) {
     this.type = normalizeUpperEnumValue(this.type);
   }
@@ -137,7 +136,6 @@ QuestionValidationSchema.pre("validate", function normalizeQuestionFields(next) 
     this.fingerprint = generateQuestionFingerprint(this);
   }
 
-  next();
 });
 
 module.exports = mongoose.models.QuestionValidation || mongoose.model("QuestionValidation", QuestionValidationSchema);

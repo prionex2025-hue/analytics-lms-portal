@@ -58,11 +58,11 @@ const envContent = [
   `JWT_REFRESH_SECRET=${randomSecret(48)}`,
   "JWT_ACCESS_EXPIRES_IN=15m",
   "JWT_REFRESH_EXPIRES_IN=30d",
-  "RESEND_API_KEY=",
+  "RESEND_API_KEY=local-smoke-no-delivery",
   "RESEND_FROM_EMAIL=noreply@analyticsedify.com",
   "RESEND_FROM_NAME=Analytics Edify",
-  "PASSWORD_RESET_DELIVERY_MODE=response",
-  "PASSWORD_RESET_RETURN_TOKEN=true",
+  "PASSWORD_RESET_DELIVERY_MODE=resend",
+  "PASSWORD_RESET_RETURN_TOKEN=false",
   "PASSWORD_RESET_FRONTEND_BASE_URL=http://127.0.0.1",
   "PASSWORD_RESET_FRONTEND_URL=http://127.0.0.1/reset-password",
   "PASSWORD_RESET_ADMIN_FRONTEND_URL=http://127.0.0.1/admin/reset-password",
@@ -161,20 +161,20 @@ const main = async () => {
     run("Validate production Docker Compose config", composeArgs("config"), { capture: true });
     run(
       "Build and start disposable production stack",
-      composeArgs("up", "-d", "--build", includeFrontend ? "frontend" : "api")
+      composeArgs("up", "-d", "--build", includeFrontend ? "frontend" : "api1")
     );
-    run("Run refresh-token migration", composeArgs("exec", "-T", "api", "npm", "run", "db:migrate:refresh-token-hashes"));
-    run("Run violation migration", composeArgs("exec", "-T", "api", "npm", "run", "db:migrate:violations"));
-    run("Create MongoDB indexes", composeArgs("exec", "-T", "api", "npm", "run", "db:create-indexes"));
+    run("Run refresh-token migration", composeArgs("exec", "-T", "api1", "npm", "run", "db:migrate:refresh-token-hashes"));
+    run("Run violation migration", composeArgs("exec", "-T", "api1", "npm", "run", "db:migrate:violations"));
+    run("Create MongoDB indexes", composeArgs("exec", "-T", "api1", "npm", "run", "db:create-indexes"));
     run(
       "Create smoke SuperAdmin",
-      composeArgs("exec", "-T", "api", "npm", "run", "create", "--", "--name=Smoke Owner", "--email=smoke-owner@example.com", `--password=${smokeSuperAdminPassword}`)
+      composeArgs("exec", "-T", "api1", "npm", "run", "create", "--", "--name=Smoke Owner", "--email=smoke-owner@example.com", `--password=${smokeSuperAdminPassword}`)
     );
-    run("Run production readiness check", composeArgs("exec", "-T", "api", "npm", "run", "prod:check"));
+    run("Run production readiness check", composeArgs("exec", "-T", "api1", "npm", "run", "prod:check"));
 
     const apiReadyRaw = run(
       "Check API readiness inside container",
-      composeArgs("exec", "-T", "api", "wget", "-q", "-O", "-", "http://localhost:5000/api/ready"),
+      composeArgs("exec", "-T", "api1", "wget", "-q", "-O", "-", "http://localhost:5000/api/ready"),
       { capture: true }
     );
     const apiReady = JSON.parse(apiReadyRaw);

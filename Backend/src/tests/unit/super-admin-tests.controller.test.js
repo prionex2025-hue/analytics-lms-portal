@@ -253,4 +253,47 @@ describe("super-admin tests controller", () => {
       code: "TEST_DELETE_BLOCKED",
     });
   });
+
+  it("cascades instruction agreements (and the rest) when deleting a draft global test", async () => {
+    const tx = {
+      submission: {
+        findMany: jest.fn(async () => []),
+        deleteMany: jest.fn(async () => ({ count: 0 })),
+      },
+      answer: { deleteMany: jest.fn(async () => ({ count: 0 })) },
+      violation: { deleteMany: jest.fn(async () => ({ count: 0 })) },
+      testSession: { deleteMany: jest.fn(async () => ({ count: 0 })) },
+      testInstructionAgreement: { deleteMany: jest.fn(async () => ({ count: 1 })) },
+      question: { deleteMany: jest.fn(async () => ({ count: 2 })) },
+      testBatch: { deleteMany: jest.fn(async () => ({ count: 1 })) },
+      test: { delete: jest.fn(async () => existingTest) },
+    };
+    const db = {
+      test: {
+        findUnique: jest.fn(async () => ({
+          ...existingTest,
+          status: "DRAFT",
+          isPublished: false,
+        })),
+      },
+      submission: { count: jest.fn(async () => 0) },
+      $transaction: jest.fn(async (callback) => callback(tx)),
+    };
+    models.init.mockResolvedValue({ dbClient: db });
+
+    const res = await invoke(deactivateTest, {
+      params: { testId },
+      body: {},
+      superAdmin: { id: "507f1f77bcf86cd799439035" },
+    });
+
+    // Agreements are recorded before any submission, so a zero-submission
+    // draft delete must still remove them or they are orphaned.
+    expect(tx.testInstructionAgreement.deleteMany).toHaveBeenCalledWith({ where: { testId } });
+    expect(tx.testSession.deleteMany).toHaveBeenCalledWith({ where: { testId } });
+    expect(tx.question.deleteMany).toHaveBeenCalledWith({ where: { testId } });
+    expect(tx.testBatch.deleteMany).toHaveBeenCalledWith({ where: { testId } });
+    expect(tx.test.delete).toHaveBeenCalledWith({ where: { id: testId } });
+    expect(res.status).toHaveBeenCalledWith(200);
+  });
 });

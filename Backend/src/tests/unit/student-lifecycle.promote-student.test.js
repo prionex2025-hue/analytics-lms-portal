@@ -9,7 +9,7 @@ jest.mock("../../services/refresh-token-cache.service", () => ({
   invalidateRefreshTokenRecord: jest.fn(),
 }));
 
-const { promoteStudentToPassout } = require("../../services/student-lifecycle.service");
+const { promoteStudentToPassout, reverseStudentFromPassout } = require("../../services/student-lifecycle.service");
 const { recordStudentStatusChange } = require("../../services/student-status-history.service");
 const {
   bumpPrincipalTokenVersion,
@@ -145,5 +145,51 @@ describe("promoteStudentToPassout (single authoritative promotion primitive)", (
     });
     expect(result.ok).toBe(true);
     expect(db.submission.updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  it("reverses a passout without deleting the lifecycle history", async () => {
+    const existing = {
+      id: "s1",
+      collegeId: "c1",
+      studentStatus: "PASSOUT",
+      lifecycleStatus: "ALUMNI",
+      passoutYear: 2027,
+      passoutAt: new Date("2027-03-01T00:00:00Z"),
+    };
+    const db = {
+      student: {
+        findFirst: jest.fn().mockResolvedValue(existing),
+        update: jest.fn().mockResolvedValue({ ...existing, studentStatus: "ACTIVE", isActive: true }),
+      },
+      studentRefreshToken: {
+        findMany: jest.fn().mockResolvedValue([]),
+        updateMany: jest.fn().mockResolvedValue({}),
+      },
+    };
+
+    const result = await reverseStudentFromPassout({
+      db,
+      studentId: "s1",
+      collegeId: "c1",
+      actorId: "sa1",
+      actorType: "SUPER_ADMIN",
+      reason: "Incorrect promotion",
+    });
+
+    expect(result.ok).toBe(true);
+    expect(db.student.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: "s1", collegeId: "c1", studentStatus: "PASSOUT" },
+      data: expect.objectContaining({
+        studentStatus: "ACTIVE",
+        isActive: true,
+        passoutYear: null,
+        lastPassoutYear: 2027,
+      }),
+    }));
+    expect(recordStudentStatusChange).toHaveBeenCalledWith(expect.objectContaining({
+      actorType: "SUPER_ADMIN",
+      metadata: expect.objectContaining({ previousStudentStatus: "PASSOUT", newStudentStatus: "ACTIVE" }),
+    }));
+    expect(bumpPrincipalTokenVersion).toHaveBeenCalledWith(db, "student", "s1");
   });
 });

@@ -4,13 +4,24 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 scripts/check-secrets.py --tree
+
   backend:
     runs-on: ubuntu-latest
 
     services:
       mongo:
-        image: mongo:7.0
+        image: mongo:7.0.26
         ports:
           - 27017:27017
         options: >-
@@ -43,6 +54,7 @@ jobs:
           cache: npm
           cache-dependency-path: Backend/package-lock.json
       - run: npm ci
+      - run: npm audit --omit=dev --audit-level=high
       - run: npm run lint -- --quiet
       - run: npm test -- --runInBand
 
@@ -51,7 +63,7 @@ jobs:
 
     services:
       mongo:
-        image: mongo:7.0
+        image: mongo:7.0.26
         ports:
           - 27017:27017
         options: >-
@@ -60,7 +72,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
       redis:
-        image: redis:7
+        image: redis:7.4.7-alpine
         ports:
           - 6379:6379
         options: >-
@@ -98,7 +110,7 @@ jobs:
       # socket adapter) are disabled by `npm test`; run the suite against a real
       # Redis here. --forceExit closes un-reclaimed Redis client handles after
       # the suites finish.
-      - run: npx jest --runInBand --forceExit
+      - run: NODE_OPTIONS=--experimental-vm-modules npx jest --runInBand --forceExit
 
   frontend:
     runs-on: ubuntu-latest
@@ -115,6 +127,7 @@ jobs:
           cache: npm
           cache-dependency-path: Frontend/package-lock.json
       - run: npm ci
+      - run: npm audit --audit-level=high
       - run: npm run lint -- --quiet
       - run: npm test
       - run: npm run build

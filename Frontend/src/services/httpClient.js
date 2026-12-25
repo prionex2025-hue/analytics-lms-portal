@@ -57,6 +57,28 @@ export const setAccessToken = (token) => {
 
 export const getAccessToken = () => accessToken;
 
+// Single-flight refresh shared by the axios interceptor AND the fetch layer in
+// api.js. Both layers used to POST /auth/refresh independently, so a 401 burst
+// could fire two concurrent refreshes — with refresh-token rotation + reuse
+// detection on the backend, the loser of that race looks like a stolen-token
+// replay and can force-logout the user. One in-flight request, one rotation.
+let sharedRefreshPromise = null;
+
+export const performStudentTokenRefresh = () => {
+  if (!sharedRefreshPromise) {
+    const rotate = () => axios.post(`${API_BASE}/auth/refresh`, {}, { withCredentials: true, timeout: 15000 });
+    sharedRefreshPromise = rotate().catch(async (error) => {
+      if (error?.response?.data?.code !== "REFRESH_IN_PROGRESS") throw error;
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      return rotate();
+    }).finally(() => {
+        sharedRefreshPromise = null;
+      });
+  }
+
+  return sharedRefreshPromise;
+};
+
 const shouldForceLogoutAfterRefresh = (error) => {
   const status = error?.response?.status;
   const code = error?.response?.data?.code;
@@ -120,13 +142,7 @@ httpClient.interceptors.response.use(
     isRefreshing = true;
 
     try {
-      const refreshResponse = await axios.post(
-        `${API_BASE}/auth/refresh`,
-        {},
-        {
-          withCredentials: true,
-        }
-      );
+      const refreshResponse = await performStudentTokenRefresh();
 
       const token = refreshResponse?.data?.accessToken || null;
       setAccessToken(token);

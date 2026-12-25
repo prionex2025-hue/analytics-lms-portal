@@ -18,6 +18,15 @@ const parseDateInput = (value) => {
     ? `${trimmed}:00`
     : trimmed;
 
+  // Require an explicit zone (Z or ±HH:MM). An offset-less string would be
+  // interpreted in the *server* timezone, while the admin UI shows times in the
+  // college's local zone — silently shifting the whole test window. The Admin
+  // client already sends `toISOString()`, and the SuperAdmin schema requires
+  // `z.string().datetime()`, so this only rejects ambiguous input.
+  if (!/(?:Z|[+-]\d{2}:\d{2})$/i.test(normalized)) {
+    return null;
+  }
+
   const parsed = new Date(normalized);
   if (Number.isNaN(parsed.getTime())) return null;
 

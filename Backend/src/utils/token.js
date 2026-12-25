@@ -30,6 +30,7 @@ const createRefreshToken = (principal) => {
       sub: principal.id,
       role: normalizeRole(principal.role || ROLES.STUDENT),
       type: "refresh",
+      tokenVersion: Number(principal.tokenVersion || 0),
     },
     env.jwtRefreshSecret,
     {
@@ -39,8 +40,8 @@ const createRefreshToken = (principal) => {
   );
 };
 
-const verifyAccessToken = (token) => jwt.verify(token, env.jwtAccessSecret);
-const verifyRefreshToken = (token) => jwt.verify(token, env.jwtRefreshSecret);
+const verifyAccessToken = (token) => jwt.verify(token, env.jwtAccessSecret, { algorithms: ["HS256"] });
+const verifyRefreshToken = (token) => jwt.verify(token, env.jwtRefreshSecret, { algorithms: ["HS256"] });
 
 module.exports = {
   createAccessToken,

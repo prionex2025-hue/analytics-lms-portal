@@ -1,5 +1,5 @@
 const mongoose = require("mongoose");
-const { referenceValidator } = require("./shared");
+const { referenceValidator, optionalReferenceValidator } = require("./shared");
 
 const BatchValidationSchema = new mongoose.Schema(
   {
@@ -9,6 +9,13 @@ const BatchValidationSchema = new mongoose.Schema(
     capacity: { type: Number, min: 1, default: 100 },
     academicYear: { type: String, default: null, trim: true },
     section: { type: String, default: null, trim: true },
+    programmeId: { type: String, default: null, validate: optionalReferenceValidator, index: true },
+    curriculumVersionId: { type: String, default: null, validate: optionalReferenceValidator, index: true },
+    admissionYear: { type: Number, default: null, min: 2000, max: 2100 },
+    expectedGraduationYear: { type: Number, default: null, min: 2000, max: 2150 },
+    startDate: { type: Date, default: null },
+    expectedEndDate: { type: Date, default: null },
+    maxStudents: { type: Number, min: 1, default: null },
     isActive: { type: Boolean, default: true },
     isArchived: { type: Boolean, default: false },
     status: {

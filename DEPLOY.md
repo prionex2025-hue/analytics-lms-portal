@@ -136,7 +136,7 @@ Now `nano Backend/.env.production` and set:
 `MONGODB_URI` must use the **app** user + replica set:
 
 ```
-MONGODB_URI=mongodb://lms_app:YOUR_MONGO_APP_PASSWORD@mongo:27017/lms_portal?authSource=lms_portal&replicaSet=rs0
+MONGODB_URI=mongodb://<app-user>:<encoded-password>@mongo:27017/lms_portal?authSource=lms_portal&replicaSet=rs0
 ```
 
 > `prod:check` (Step 8) hard-fails if `METRICS_TOKEN` is unset (and metrics
@@ -174,7 +174,8 @@ docker compose $CF exec api1 npm run prod:check     # MUST print "Readiness chec
 
 ```bash
 docker compose $CF exec api1 npm run create -- \
-  --name="Prionex" --email="prionex2025@gmail.com" --password="Prionex@2025"
+  --name="<SuperAdmin Name>" --email="<superadmin@yourdomain.com>" \
+  --password="<unique-generated-password>"
 docker compose $CF exec api1 npm run verify
 ```
 
@@ -287,27 +288,6 @@ plus a moving `release/latest` tag.
 **Never edit tracked files on the VPS** (e.g. `sed` in Step 5): the deploy does
 `git checkout --detach <sha>` and a dirty tree breaks it. Make changes on your
 workstation, commit, push.
-
-**Rollback** (previous release): GitHub → **Actions → Rollback VPS → Run
-workflow** with `ref` = the `release/<timestamp>` tag (or SHA) you want back.
-It rebuilds that exact commit and re-runs the readiness gate. Re-running DB
-migrations is opt-in via `run_migrations` — migrations are **forward-only**, so
-a rollback to an older build must be verified compatible with the already-migrated
-schema (see §10 of `PRODUCTION_GO_LIVE_CHECKLIST.md`).
-
-Deploys and rollbacks share one `concurrency` group, so two runs can never race.
-
----|---|
-| `VPS_HOST` | your VPS IP / hostname |
-| `VPS_USER` | `deploy` |
-| `VPS_PATH` | `/var/www/lms-portal` |
-| `VPS_SSH_KEY` | a private key whose public half is in `~deploy/.ssh/authorized_keys` |
-
-Then: GitHub → **Actions → Deploy VPS → Run workflow**. It pins the build to a
-specific ref (default `origin/main`, or supply a tag/SHA in the `ref` input),
-rebuilds in place, migrates + reindexes, runs `prod:check`, waits for
-`/api/ready` to come back healthy, and records the deployed SHA under an
-immutable `release/<timestamp>` tag plus a moving `release/latest` tag.
 
 **Rollback** (previous release): GitHub → **Actions → Rollback VPS → Run
 workflow** with `ref` = the `release/<timestamp>` tag (or SHA) you want back.

@@ -2,7 +2,7 @@ import { Suspense, createElement, lazy, useEffect } from "react";
 import { useDispatch, useSelector } from "react-redux";
 import { Navigate, Outlet, RouterProvider, createBrowserRouter } from "react-router-dom";
 import { injectReducer } from "@/app/store";
-import { fetchCurrentCollegeAdmin, logoutCollegeAdmin } from "@/features/CollegeAdmin/collegeAdminAuthSlice";
+import { fetchCurrentCollegeAdmin, logoutCollegeAdmin, collegeAdminSessionExpired } from "@/features/CollegeAdmin/collegeAdminAuthSlice";
 import { ADMIN_PERMISSIONS } from "@/features/Admin/adminPermissions";
 import { isAdminRole, isCollegeAdminRole } from "@/features/Admin/adminRole";
 import CollegeAdminLoginPage from "@/pages/CollegeAdmin/LoginPage";
@@ -96,10 +96,20 @@ function CollegeAdminBootstrap() {
   const dispatch = useDispatch();
   const initialized = useSelector((state) => state.collegeAdminAuth.initialized);
   const admin = useSelector((state) => state.collegeAdminAuth.admin);
+  const keepLoggedIn = useSelector((state) => state.collegeAdminAuth.keepLoggedIn);
   useNoIndexRoute();
 
   useEffect(() => {
     dispatch(fetchCurrentCollegeAdmin());
+  }, [dispatch]);
+
+  useEffect(() => {
+    const onExpired = (event) => {
+      if (event?.detail?.scope !== "admin") return;
+      dispatch(collegeAdminSessionExpired());
+    };
+    window.addEventListener("lms:session-expired", onExpired);
+    return () => window.removeEventListener("lms:session-expired", onExpired);
   }, [dispatch]);
 
   if (!initialized) {
@@ -109,7 +119,7 @@ function CollegeAdminBootstrap() {
   return (
     <>
       <Outlet />
-      <IdleSessionTimeout enabled={Boolean(admin)} onLogout={() => dispatch(logoutCollegeAdmin())} />
+      <IdleSessionTimeout enabled={Boolean(admin) && !keepLoggedIn} onLogout={() => dispatch(logoutCollegeAdmin())} />
     </>
   );
 }

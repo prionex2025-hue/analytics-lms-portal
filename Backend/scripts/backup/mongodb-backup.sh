@@ -1,7 +1,10 @@
 #!/bin/sh
-set -eu
+# systemd and npm invoke these scripts via sh. Require pipefail on both ends.
+if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
+set -euo pipefail
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+. "$SCRIPT_DIR/archive.sh"
 PROJECT_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../../.." && pwd)
 ENV_FILE=${ENV_FILE:-"$PROJECT_ROOT/Backend/.env.production"}
 
@@ -16,7 +19,7 @@ BACKUP_ROOT=${BACKUP_ROOT:-/var/backups/lms-portal}
 BACKUP_DIR="$BACKUP_ROOT/mongodb"
 umask 077
 TIMESTAMP=$(date -u +"%Y%m%dT%H%M%SZ")
-ARCHIVE="$BACKUP_DIR/mongodb-$TIMESTAMP.archive.gz"
+ARCHIVE="$BACKUP_DIR/mongodb-$TIMESTAMP.archive.gz.gpg"
 MANIFEST="$BACKUP_DIR/mongodb-$TIMESTAMP.manifest"
 TMP_ARCHIVE="$ARCHIVE.tmp.$$"
 TMP_MANIFEST="$MANIFEST.tmp.$$"
@@ -26,6 +29,7 @@ COMPOSE_FILE=${COMPOSE_FILE:-"$PROJECT_ROOT/docker-compose.production.yml"}
 mkdir -p "$BACKUP_DIR"
 trap 'rm -f "$TMP_ARCHIVE" "$TMP_MANIFEST"' EXIT HUP INT TERM
 
+{
 if [ "${USE_DOCKER_COMPOSE_BACKUP:-true}" = "true" ]; then
   : "${MONGO_INITDB_ROOT_USERNAME:?MONGO_INITDB_ROOT_USERNAME is required}"
   : "${MONGO_INITDB_ROOT_PASSWORD:?MONGO_INITDB_ROOT_PASSWORD is required}"
@@ -38,14 +42,13 @@ if [ "${USE_DOCKER_COMPOSE_BACKUP:-true}" = "true" ]; then
       --authenticationDatabase admin \
       --db "$MONGODB_DB_NAME" \
       --archive \
-      --gzip > "$TMP_ARCHIVE"
+      --gzip
 else
   : "${MONGODB_URI:?MONGODB_URI is required}"
-  mongodump --uri "$MONGODB_URI" --archive="$TMP_ARCHIVE" --gzip
+  mongodump --uri "$MONGODB_URI" --archive --gzip
 fi
-
-gzip -t "$TMP_ARCHIVE"
-mv "$TMP_ARCHIVE" "$ARCHIVE"
+} | encrypt_archive > "$TMP_ARCHIVE"
+publish_archive
 
 cat > "$TMP_MANIFEST" <<EOF
 created_at=$TIMESTAMP
@@ -56,7 +59,7 @@ EOF
 mv "$TMP_MANIFEST" "$MANIFEST"
 
 if [ "$RETENTION_DAYS" -gt 0 ]; then
-  find "$BACKUP_DIR" -type f \( -name "*.archive.gz" -o -name "*.manifest" \) -mtime +"$RETENTION_DAYS" -delete
+  find "$BACKUP_DIR" -type f \( -name "*.archive.gz.gpg" -o -name "*.archive.gz.gpg.sha256" -o -name "*.manifest" \) -mtime +"$RETENTION_DAYS" -delete
 fi
 
 echo "MongoDB backup written to $ARCHIVE"

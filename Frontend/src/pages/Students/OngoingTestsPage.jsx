@@ -13,6 +13,7 @@ import { cn } from "@/lib/utils";
 import { ui } from "@/styles/ui-tokens";
 
 const remainingTone = (ms) => {
+  if (ms === null) return "info";
   if (ms <= 60 * 1000) return "danger";
   if (ms <= 5 * 60 * 1000) return "warning";
   return "info";
@@ -41,31 +42,27 @@ const computeAnswered = (test, totalQuestions) => {
 
 const useServerNowRaf = (serverTime) => {
   const [now, setNow] = useState(serverTime || Date.now());
-  const frameRef = useRef(null);
   const offsetRef = useRef(0);
 
   useEffect(() => {
     const safeServerTime = serverTime || Date.now();
     offsetRef.current = safeServerTime - Date.now();
 
-    const update = () => {
-      setNow(Date.now() + offsetRef.current);
-      frameRef.current = requestAnimationFrame(update);
-    };
+    const update = () => setNow(Date.now() + offsetRef.current);
+    update();
+    const intervalId = window.setInterval(update, 1000);
 
-    frameRef.current = requestAnimationFrame(update);
-
-    return () => {
-      if (frameRef.current) {
-        cancelAnimationFrame(frameRef.current);
-      }
-    };
+    return () => window.clearInterval(intervalId);
   }, [serverTime]);
 
   return now;
 };
 
 const formatRemaining = (ms) => {
+  if (ms === null) {
+    return "--";
+  }
+
   if (ms <= 0) {
     return "Auto-submitted";
   }
@@ -118,8 +115,12 @@ export default function OngoingTestsPage() {
       const totalQuestions = Number(test?.totalQuestions || test?.questions?.length || 0);
       const answered = computeAnswered(test, totalQuestions);
       const progress = totalQuestions > 0 ? Math.round((answered / totalQuestions) * 100) : Number(test?.progress || 0);
-      const endTime = new Date(test?.server_end_time || test?.endsAt || test?.endTime || 0).getTime();
-      const remainingMs = endTime - now;
+      // An active attempt's deadline is its own expiry, not the test window's
+      // `endsAt` (an attempt with extended time can legitimately outlive it).
+      const deadline = test?.attemptExpiresAt || test?.attempt_expires_at
+        || (test?.submissionId ? null : (test?.server_end_time || test?.endsAt || test?.endTime));
+      const endTime = deadline ? new Date(deadline).getTime() : 0;
+      const remainingMs = endTime > 0 ? endTime - now : null;
       const id = pickId(test);
 
       return {
@@ -130,7 +131,7 @@ export default function OngoingTestsPage() {
         progress: Number.isFinite(progress) ? progress : 0,
         endTime,
         remainingMs,
-        autoSubmitted: remainingMs <= 0,
+        autoSubmitted: remainingMs !== null && remainingMs <= 0,
         canTryAgain: Boolean(test?.canTryAgain),
         isCompleted: Boolean(test?.isCompleted),
         attemptsUsed: Number(test?.attemptsUsed || 0),
@@ -243,7 +244,11 @@ export default function OngoingTestsPage() {
 
                     <div className="flex items-center gap-3 md:flex-col md:items-end">
                       <StatusBadge tone={test.autoSubmitted ? "neutral" : remainingTone(test.remainingMs)} icon={Timer} className="h-8 px-3 text-sm tabular-nums">
-                        {test.autoSubmitted ? "Time over" : `${formatRemaining(test.remainingMs)} left`}
+                        {test.autoSubmitted
+                          ? "Time over"
+                          : test.remainingMs === null
+                            ? "No deadline"
+                            : `${formatRemaining(test.remainingMs)} left`}
                       </StatusBadge>
                       {isOpen ? (
                         <Button className={cn(ui.btn, "ml-auto md:ml-0")} onClick={() => setContinueTarget(test)}>

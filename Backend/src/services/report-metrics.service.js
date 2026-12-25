@@ -18,13 +18,16 @@ const {
 
 const EVALUATION_RULE = {
   BEST_ATTEMPT: "BEST_ATTEMPT",
-  LATEST_ATTEMPT: "LATEST_ATTEMPT",
+  // Canonical enum shared with attempt-evaluation.service / the stored test
+  // documents. Previously "LATEST_ATTEMPT", which normalizeEvaluationRule()
+  // silently downgraded to BEST_ATTEMPT.
+  LAST_ATTEMPT: "LAST_ATTEMPT",
   FIRST_ATTEMPT: "FIRST_ATTEMPT",
   AVERAGE: "AVERAGE",
 };
 
 const toFiniteArray = (values) =>
-  (Array.isArray(values) ? values : []).map((value) => Number(value)).filter((value) => Number.isFinite(value));
+  (Array.isArray(values) ? values : []).filter((value) => value != null && String(value).trim() !== "").map(Number).filter(Number.isFinite);
 
 const round2 = (value) => (Number.isFinite(value) ? Number(value.toFixed(2)) : null);
 
@@ -109,7 +112,7 @@ const resolveAttemptScore = (attempts, rule = EVALUATION_RULE.BEST_ATTEMPT) => {
   if (!scored.length) return null;
 
   switch (normalizeEvaluationRule(rule)) {
-    case EVALUATION_RULE.LATEST_ATTEMPT:
+    case EVALUATION_RULE.LAST_ATTEMPT:
       return round2(scored[scored.length - 1].scorePercent);
     case EVALUATION_RULE.FIRST_ATTEMPT:
       return round2(scored[0].scorePercent);

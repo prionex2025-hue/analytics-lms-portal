@@ -1,6 +1,6 @@
 services:
   prometheus:
-    image: prom/prometheus:${PROMETHEUS_VERSION:-latest}
+    image: prom/prometheus:${PROMETHEUS_VERSION:-v3.5.0}
     restart: unless-stopped
     command:
       - --config.file=/etc/prometheus/prometheus.yml
@@ -22,7 +22,7 @@ services:
       - alertmanager
 
   alertmanager:
-    image: prom/alertmanager:${ALERTMANAGER_VERSION:-latest}
+    image: prom/alertmanager:${ALERTMANAGER_VERSION:-v0.28.1}
     restart: unless-stopped
     environment:
       ALERTMANAGER_WEBHOOK_URL: ${ALERTMANAGER_WEBHOOK_URL:?ALERTMANAGER_WEBHOOK_URL is required}
@@ -47,7 +47,7 @@ services:
       - "127.0.0.1:${ALERTMANAGER_BIND_PORT:-9093}:9093"
 
   grafana:
-    image: grafana/grafana:${GRAFANA_VERSION:-latest}
+    image: grafana/grafana:${GRAFANA_VERSION:-12.2.1}
     restart: unless-stopped
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
@@ -64,7 +64,7 @@ services:
       - loki
 
   loki:
-    image: grafana/loki:${LOKI_VERSION:-latest}
+    image: grafana/loki:${LOKI_VERSION:-3.5.5}
     restart: unless-stopped
     command: -config.file=/etc/loki/loki.yml
     volumes:
@@ -74,19 +74,18 @@ services:
       - "3100"
 
   promtail:
-    image: grafana/promtail:${PROMTAIL_VERSION:-latest}
+    image: grafana/promtail:${PROMTAIL_VERSION:-3.5.5}
     restart: unless-stopped
     command: -config.file=/etc/promtail/promtail.yml
     volumes:
       - ./deploy/monitoring/promtail/promtail.yml:/etc/promtail/promtail.yml:ro
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
-      - /var/run/docker.sock:/var/run/docker.sock:ro
       - promtail_positions:/tmp
     depends_on:
       - loki
 
   node-exporter:
-    image: prom/node-exporter:${NODE_EXPORTER_VERSION:-latest}
+    image: prom/node-exporter:${NODE_EXPORTER_VERSION:-v1.9.1}
     restart: unless-stopped
     pid: host
     command:
@@ -97,12 +96,11 @@ services:
       - "9100"
 
   cadvisor:
-    image: gcr.io/cadvisor/cadvisor:${CADVISOR_VERSION:-latest}
+    image: gcr.io/cadvisor/cadvisor:${CADVISOR_VERSION:-v0.52.1}
     restart: unless-stopped
-    privileged: true
+    security_opt: ["no-new-privileges:true"]
     volumes:
       - /:/rootfs:ro
-      - /var/run:/var/run:ro
       - /sys:/sys:ro
       - /var/lib/docker/:/var/lib/docker:ro
       - /dev/disk/:/dev/disk:ro

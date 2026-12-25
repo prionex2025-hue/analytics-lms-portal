@@ -8,19 +8,29 @@ const initialState = {
   loading: false,
   initialized: false,
   error: null,
+  keepLoggedIn: false,
 };
 
 export const loginAdmin = createAsyncThunk("adminAuth/login", async (payload) => {
   const data = await adminApi.login(payload);
-  getActiveAdminTokenStorage().setTokens({
+  const keepLoggedIn = Boolean(data.keepLoggedIn ?? payload?.keepLoggedIn);
+  const storage = getActiveAdminTokenStorage();
+  storage.setTokens({
     accessToken: data.accessToken,
+    keepLoggedIn,
   });
-  return normalizeAdminPrincipal(data.admin);
+  return {
+    admin: normalizeAdminPrincipal(data.admin),
+    keepLoggedIn: storage.getKeepLoggedIn(),
+  };
 });
 
 export const fetchCurrentAdmin = createAsyncThunk("adminAuth/me", async () => {
   const admin = await adminApi.me();
-  return normalizeAdminPrincipal(admin);
+  return {
+    admin: normalizeAdminPrincipal(admin),
+    keepLoggedIn: getActiveAdminTokenStorage().getKeepLoggedIn(),
+  };
 });
 
 export const logoutAdmin = createAsyncThunk("adminAuth/logout", async () => {
@@ -39,6 +49,14 @@ const adminAuthSlice = createSlice({
     markAdminInitialized: (state) => {
       state.initialized = true;
     },
+    adminSessionExpired: (state) => {
+      state.admin = null;
+      state.permissions = [];
+      state.keepLoggedIn = false;
+      state.initialized = true;
+      state.loading = false;
+      state.error = null;
+    },
   },
   extraReducers: (builder) => {
     builder
@@ -48,34 +66,39 @@ const adminAuthSlice = createSlice({
       })
       .addCase(loginAdmin.fulfilled, (state, action) => {
         state.loading = false;
-        state.admin = action.payload;
-        state.permissions = action.payload?.permissions || [];
+        state.admin = action.payload.admin;
+        state.permissions = action.payload.admin?.permissions || [];
+        state.keepLoggedIn = action.payload.keepLoggedIn;
       })
       .addCase(loginAdmin.rejected, (state, action) => {
         state.loading = false;
         state.error = action.error.message;
       })
       .addCase(fetchCurrentAdmin.fulfilled, (state, action) => {
-        state.admin = action.payload;
-        state.permissions = action.payload?.permissions || [];
+        state.admin = action.payload.admin;
+        state.permissions = action.payload.admin?.permissions || [];
+        state.keepLoggedIn = action.payload.keepLoggedIn;
         state.initialized = true;
       })
       .addCase(fetchCurrentAdmin.rejected, (state) => {
         state.admin = null;
         state.permissions = [];
+        state.keepLoggedIn = false;
         state.initialized = true;
       })
       .addCase(logoutAdmin.fulfilled, (state) => {
         state.admin = null;
         state.permissions = [];
+        state.keepLoggedIn = false;
       })
       .addCase(logoutAdmin.rejected, (state) => {
         state.admin = null;
         state.permissions = [];
+        state.keepLoggedIn = false;
       });
   },
 });
 
-export const { markAdminInitialized } = adminAuthSlice.actions;
+export const { markAdminInitialized, adminSessionExpired } = adminAuthSlice.actions;
 
 export default adminAuthSlice.reducer;

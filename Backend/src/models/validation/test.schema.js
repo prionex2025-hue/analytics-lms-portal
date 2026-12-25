@@ -80,6 +80,12 @@ const TestValidationSchema = new mongoose.Schema(
     proctoringConfig: { type: mongoose.Schema.Types.Mixed, default: SYSTEM_DEFAULT_TEST_SETTINGS.proctoringConfig },
     questions: { type: [mongoose.Schema.Types.Mixed], default: [] },
     assignedTo: { type: [String], default: [] },
+    programmeId: { type: String, default: null, validate: optionalReferenceValidator, index: true },
+    curriculumVersionId: { type: String, default: null, validate: optionalReferenceValidator },
+    academicYearId: { type: String, default: null, validate: optionalReferenceValidator },
+    academicTermId: { type: String, default: null, validate: optionalReferenceValidator },
+    sectionIds: { type: [String], default: [] },
+    academicTargeting: { type: mongoose.Schema.Types.Mixed, default: null },
   },
   {
     _id: false,
@@ -88,7 +94,7 @@ const TestValidationSchema = new mongoose.Schema(
   }
 );
 
-TestValidationSchema.pre("validate", function normalizeTestFields(next) {
+TestValidationSchema.pre("validate", function normalizeTestFields() {
   if (this.status) {
     this.status = normalizeUpperEnumValue(this.status);
   }
@@ -97,7 +103,6 @@ TestValidationSchema.pre("validate", function normalizeTestFields(next) {
     this.evaluationRule = normalizeUpperEnumValue(this.evaluationRule);
   }
 
-  next();
 });
 
 module.exports = mongoose.models.TestValidation || mongoose.model("TestValidation", TestValidationSchema);

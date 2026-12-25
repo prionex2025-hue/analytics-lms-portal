@@ -111,6 +111,8 @@ if (redisEnabled) {
     }
   });
 
+  redisClient.on("close", () => { redisReady = false; });
+
   redisClient.on("end", () => {
     redisReady = false;
   });

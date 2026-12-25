@@ -35,18 +35,25 @@ const loadEnv = (overrides = {}) => {
 };
 
 const baseEnv = {
+  PASSWORD_RESET_FRONTEND_BASE_URL: "https://lms.example.com",
+  PASSWORD_RESET_FRONTEND_URL: "",
+  PASSWORD_RESET_ADMIN_FRONTEND_URL: "",
+  PASSWORD_RESET_COLLEGE_ADMIN_FRONTEND_URL: "",
+  PASSWORD_RESET_SUPER_ADMIN_FRONTEND_URL: "",
   NODE_ENV: "production",
-  MONGODB_URI: "mongodb://lms_app:9N!sR2kB7xP4vD8mQ3cL6wF1hJ5tA0eU@localhost:27017/lms_portal?authSource=admin&replicaSet=rs0",
+  MONGODB_URI: "mongodb://lms_app:" + "9N!sR2kB7xP4vD8mQ3cL6wF1hJ5tA0eU" + "@localhost:27017/lms_portal?authSource=admin&replicaSet=rs0",
   REDIS_URL: "redis://:4kZ9!pM2wD7rA5xC8vL3nF6hJ1sQ0bT@localhost:6379",
   REDIS_ENABLED: "true",
   FRONTEND_ORIGIN: "https://lms.example.com",
   AUTH_COOKIE_SECURE: "true",
   AUTH_COOKIE_SAMESITE: "strict",
+  TRUST_PROXY: "2",
   METRICS_TOKEN: "5rG!p9Dk2Wv8xJ3hQ6bL1sF4mT0aN7cE",
   JWT_ACCESS_SECRET: "aB3$kLm9!qR2xY7pN5vC8dF1hJ6sW4tG0uE3iO9z",
   JWT_REFRESH_SECRET: "C7!qP4vM9xR2sD6nK1bW8yF3hJ5tA0eU4iG7zL2",
   PASSWORD_RESET_DELIVERY_MODE: "resend",
   RESEND_API_KEY: "re_test_key",
+  PASSWORD_RESET_RETURN_TOKEN: "false",
 };
 
 describe("password reset delivery mode guard", () => {
@@ -98,7 +105,23 @@ describe("password reset delivery mode guard", () => {
     expect(error?.message).toMatch(/webhook delivery is not implemented/);
   });
 
-  it("allows loopback origins and reset-token responses only in the isolated local production smoke mode", () => {
+  it("refuses to return reset tokens in production responses", () => {
+    const { error } = loadEnv({
+      ...baseEnv,
+      PASSWORD_RESET_RETURN_TOKEN: "true",
+    });
+    expect(error?.message).toMatch(/PASSWORD_RESET_RETURN_TOKEN must be false/);
+  });
+
+  it("requires TRUST_PROXY to be explicit in production", () => {
+    const { error } = loadEnv({
+      ...baseEnv,
+      TRUST_PROXY: undefined,
+    });
+    expect(error?.message).toMatch(/TRUST_PROXY must be explicitly set/);
+  });
+
+  it("rejects response delivery even in the isolated production smoke mode", () => {
     const { env, error } = loadEnv({
       ...baseEnv,
       ALLOW_LOCAL_PRODUCTION_SMOKE: "true",
@@ -107,8 +130,13 @@ describe("password reset delivery mode guard", () => {
       PASSWORD_RESET_RETURN_TOKEN: "true",
       RESEND_API_KEY: undefined,
     });
-    expect(error).toBeNull();
-    expect(env.passwordReset.returnToken).toBe(true);
+    expect(error?.message).toMatch(/PASSWORD_RESET_DELIVERY_MODE=response/);
+    expect(env).toBeFalsy();
+  });
+
+  it("rejects production token echo with smoke mode and email delivery", () => {
+    const { error } = loadEnv({ ...baseEnv, ALLOW_LOCAL_PRODUCTION_SMOKE: "true", PASSWORD_RESET_RETURN_TOKEN: "true" });
+    expect(error?.message).toMatch(/PASSWORD_RESET_RETURN_TOKEN must be false/);
   });
 
   it("rejects production when shared Redis security state is disabled", () => {

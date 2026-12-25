@@ -17,9 +17,22 @@ const CATEGORY_TABS = [
   { value: "ALL", label: "All", eventType: null },
   { value: "HACKATHON", label: "Hackathon", eventType: "Hackathon" },
   { value: "SYMPOSIUM", label: "Symposium", eventType: "Symposium" },
-  { value: "CULTURAL", label: "Cultural", eventType: "Cultural" },
+  { value: "WORKSHOP", label: "Workshop", eventType: "Workshop" },
   { value: "OTHER", label: "Other", eventType: "Other" },
 ];
+
+const NAMED_EVENT_TYPES = new Set(
+  CATEGORY_TABS.map((item) => item.eventType).filter(Boolean).map((type) => type.toLowerCase())
+);
+
+const getEventCategory = (event) => {
+  const type = String(event?.eventType || event?.type || "").toLowerCase();
+  if (!type || !NAMED_EVENT_TYPES.has(type)) return "OTHER";
+  return CATEGORY_TABS.find((item) => item.eventType?.toLowerCase() === type)?.value || "OTHER";
+};
+
+const hasRegistrationLimit = (event) =>
+  Number(event?.registrationLimit ?? event?.maxParticipants ?? 0) > 0;
 
 const STATE_TONE = {
   OPEN: "success",
@@ -47,17 +60,18 @@ const getEventState = (event) => {
   const deadlineMs = toMs(event?.registration_deadline || event?.registrationDeadline);
   const availableSpots = Number(event?.available_spots ?? event?.availableSpots ?? event?.spotsLeft ?? 0);
   const registrationStatus = String(event?.status || event?.registrationStatus || "").toUpperCase();
-  const isRegistered = event?.is_registered || event?.registered || registrationStatus === "REGISTERED";
+  const isRegistered = Boolean(event?.isRegistered ?? event?.is_registered ?? event?.registered)
+    || registrationStatus === "REGISTERED";
+
+  if (event?.isCancelled || event?.is_cancelled || event?.cancelled) {
+    return "CANCELLED";
+  }
 
   if (isRegistered) {
     return "REGISTERED";
   }
 
-  if (event?.is_cancelled || event?.cancelled) {
-    return "CANCELLED";
-  }
-
-  if (availableSpots <= 0) {
+  if (hasRegistrationLimit(event) && availableSpots <= 0) {
     return "FULL";
   }
 
@@ -121,9 +135,7 @@ export default function EventsPage() {
 
     if (!selected?.eventType) return events;
 
-    return events.filter((event) =>
-      String(event.eventType || "").toLowerCase() === selected.eventType.toLowerCase()
-    );
+    return events.filter((event) => getEventCategory(event) === selected.value);
   }, [events, activeCategory]);
 
   const header = (
@@ -152,7 +164,7 @@ export default function EventsPage() {
 
   const categoryCounts = CATEGORY_TABS.reduce((acc, item) => {
     acc[item.value] = item.eventType
-      ? events.filter((event) => String(event.eventType || "").toLowerCase() === item.eventType.toLowerCase()).length
+      ? events.filter((event) => getEventCategory(event) === item.value).length
       : events.length;
     return acc;
   }, {});
@@ -195,6 +207,7 @@ export default function EventsPage() {
             const state = getEventState(event);
             const imageUrl = getEventImageUrl(event, { width: 960, height: 540, crop: "fill" });
             const spots = Number(event.available_spots ?? event.availableSpots ?? event.spotsLeft ?? 0);
+            const limited = hasRegistrationLimit(event);
             const blocked = ["REGISTERED", "FULL", "CLOSED", "CANCELLED"].includes(state);
 
             return (
@@ -245,8 +258,8 @@ export default function EventsPage() {
                   </div>
 
                   <div className="mt-auto flex items-center justify-between gap-3 pt-4">
-                    <MetaItem icon={Users} className={spots <= 5 && spots > 0 ? "text-amber-700" : ""}>
-                      {spots} {spots === 1 ? "spot" : "spots"} left
+                    <MetaItem icon={Users} className={limited && spots <= 5 && spots > 0 ? "text-amber-700" : ""}>
+                      {limited ? `${spots} ${spots === 1 ? "spot" : "spots"} left` : "Unlimited spots"}
                     </MetaItem>
                     <Button
                       type="button"
@@ -303,7 +316,9 @@ export default function EventsPage() {
                   ["Registration deadline", formatEventDate(selectedEvent.registrationDeadline || selectedEvent.registration_deadline || selectedEvent.startsAt, true)],
                   ["Venue", sanitizeText(selectedEvent.location || selectedEvent.venue || "TBA")],
                   ["Capacity", `${Number(selectedEvent.registrationLimit || 0)} total`],
-                  ["Available spots", Number(selectedEvent.available_spots ?? selectedEvent.availableSpots ?? selectedEvent.spotsLeft ?? 0)],
+                  ["Available spots", hasRegistrationLimit(selectedEvent)
+                    ? Number(selectedEvent.available_spots ?? selectedEvent.availableSpots ?? selectedEvent.spotsLeft ?? 0)
+                    : "Unlimited"],
                   ["Registration link", selectedEvent.registrationUrl || selectedEvent.registration_url ? "Available" : "Not available"],
                 ].map(([label, value]) => (
                   <div key={label}>

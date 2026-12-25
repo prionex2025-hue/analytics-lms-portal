@@ -19,9 +19,14 @@ BACKUP_RCLONE_DESTINATION=${BACKUP_RCLONE_DESTINATION:-}
 BACKUP_RCLONE_FLAGS=${BACKUP_RCLONE_FLAGS:-}
 BACKUP_SYNC_COMMAND=${BACKUP_SYNC_COMMAND:-}
 
-"$SCRIPT_DIR/verify-backups.sh"
+sh "$SCRIPT_DIR/verify-backups.sh"
 
+# Sync encrypted archives and checksums only. Never send old cleartext files.
 if [ -n "$BACKUP_SYNC_COMMAND" ]; then
+  if find "$BACKUP_ROOT" -type f ! -name '*.gpg' ! -name '*.gpg.sha256' ! -name '*.manifest' | grep -q .; then
+    echo "Custom sync requires an encrypted-only backup directory" >&2
+    exit 1
+  fi
   echo "Syncing backups with BACKUP_SYNC_COMMAND"
   export BACKUP_ROOT UPLOADS_BACKUP_ROOT
   sh -c "$BACKUP_SYNC_COMMAND"
@@ -43,12 +48,12 @@ echo "Syncing $BACKUP_ROOT to $BACKUP_RCLONE_DESTINATION"
 # BACKUP_RCLONE_FLAGS is intentionally word-split so operators can pass
 # trusted rclone flags such as --transfers=4 or --bwlimit=10M.
 # shellcheck disable=SC2086
-rclone copy "$BACKUP_ROOT" "$BACKUP_RCLONE_DESTINATION" --create-empty-src-dirs $BACKUP_RCLONE_FLAGS
+rclone copy "$BACKUP_ROOT" "$BACKUP_RCLONE_DESTINATION" --include "*.gpg" --include "*.gpg.sha256" --create-empty-src-dirs $BACKUP_RCLONE_FLAGS
 
 if [ "$BACKUP_SYNC_VERIFY" = "true" ]; then
   echo "Verifying remote backup sync with rclone check"
   # shellcheck disable=SC2086
-  rclone check "$BACKUP_ROOT" "$BACKUP_RCLONE_DESTINATION" --one-way $BACKUP_RCLONE_FLAGS
+  rclone check "$BACKUP_ROOT" "$BACKUP_RCLONE_DESTINATION" --include "*.gpg" --include "*.gpg.sha256" --one-way $BACKUP_RCLONE_FLAGS
 fi
 
 echo "Backup sync completed"

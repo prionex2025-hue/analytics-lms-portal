@@ -10,6 +10,7 @@
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "create": "node scripts/create-superadmin.js",
+    "seed:demo": "node scripts/seed-demo-data.js",
     "reset": "node scripts/reset-superadmin-password.js",
     "verify": "node scripts/verify-superadmin.js",
     "load:exam-start": "k6 run scripts/load/exam-start-spike.k6.js",
@@ -43,7 +44,7 @@
     "backup:restore-drill": "sh scripts/backup/restore-drill.sh",
     "restore:mongodb": "sh scripts/backup/mongodb-restore.sh",
     "restore:uploads": "sh scripts/backup/uploads-restore.sh",
-    "test": "NODE_ENV=test REDIS_ENABLED= REDIS_QUEUE_ENABLED= jest --runInBand"
+    "test": "NODE_OPTIONS=--experimental-vm-modules NODE_ENV=test REDIS_ENABLED= REDIS_QUEUE_ENABLED= jest --runInBand"
   },
   "keywords": [],
   "author": "",
@@ -54,7 +55,7 @@
     "bcrypt": "^6.0.0",
     "bullmq": "^5.58.5",
     "cloudinary": "^2.9.0",
-    "compression": "^1.8.1",
+    "compression": "^1.8.2",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.5",
     "dotenv": "^17.4.1",
@@ -64,13 +65,13 @@
     "helmet": "^8.1.0",
     "ioredis": "^5.6.1",
     "jsonwebtoken": "^9.0.2",
-    "mongoose": "^8.14.3",
+    "mongoose": "^9.13.6",
     "morgan": "^1.10.0",
     "multer": "^2.1.1",
     "puppeteer": "^25.1.0",
     "resend": "^6.12.4",
     "socket.io": "^4.8.3",
-    "zod": "^3.24.2"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
@@ -86,7 +87,8 @@
   },
   "overrides": {
     "exceljs": {
-      "uuid": "^11.1.1"
+      "uuid": "^11.1.1",
+      "unzipper": "^0.12.5"
     }
   }
 }

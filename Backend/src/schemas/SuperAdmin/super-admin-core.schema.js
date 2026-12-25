@@ -648,7 +648,7 @@ const globalEventBodySchema = z.object({
       type: z.enum(["text", "email", "number", "select", "textarea"]),
       required: z.boolean().default(false),
       options: z.array(z.string().trim()).optional().default([]),
-      meta: z.record(z.any()).optional(),
+      meta: z.record(z.string(), z.any()).optional(),
     })
   ).optional().default([]),
   allColleges: z.boolean().default(false),
@@ -773,7 +773,7 @@ const updatePlatformSettingsSchema = z.object({
   body: z.object({
     maxAttemptsDefault: z.number().int().min(1).max(10).optional(),
     defaultViolationLimit: z.number().int().min(1).max(20).optional(),
-    globalRules: z.record(z.any()).optional(),
+    globalRules: z.record(z.string(), z.any()).optional(),
   }),
   params: z.object({}).optional().default({}),
   query: z.object({}).optional().default({}),

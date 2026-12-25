@@ -1,14 +1,66 @@
+const mongoose = require("mongoose");
 const models = require("../../models");
 const { redisClient, isRedisAvailable } = require("../../config/redis");
 const { asyncHandler } = require("../../utils/http");
 const { getPagination } = require("../../utils/pagination");
-const { getSubmissionScorePercent } = require("../../utils/score");
+const { toObjectIdIfValid } = require("../../utils/analytics-aggregation");
 const { REPORTABLE_SUBMISSION_STATUSES } = require("../../services/report-scope.service");
-const { dedupeByEvaluationRule } = require("../../services/attempt-evaluation.service");
+const { evaluationDedupeStages } = require("../../services/attempt-evaluation.service");
 
 const normalizeIdList = (values = []) =>
   [...new Set(values.filter(Boolean).map((value) => String(value)))];
 const getStudentNumber = (student = {}) => student.enrollNumber || student.enrollmentNumber || student.studentId || "-";
+
+// Ids are stored as ObjectIds in Mongo but the API layer passes them around as
+// strings; match both encodings so the pipeline is agnostic of either.
+const idEquals = (value) => {
+  const objectId = toObjectIdIfValid(value);
+  return objectId instanceof mongoose.Types.ObjectId ? { $in: [objectId, value] } : objectId;
+};
+const idIn = (values = []) => {
+  const expanded = [];
+  for (const value of values) {
+    const objectId = toObjectIdIfValid(value);
+    expanded.push(objectId);
+    if (String(objectId) !== String(value)) expanded.push(value);
+  }
+  return { $in: expanded };
+};
+
+// DB-side twin of utils/score.js getSubmissionScorePercent() over the joined
+// `testDoc`: score / test.totalMarks when the test declares one, else accuracy,
+// else the raw score — clamped to [0, 100] and rounded to 2 decimals.
+const scorePercentExpression = {
+  $round: [
+    {
+      $min: [
+        100,
+        {
+          $max: [
+            0,
+            {
+              $let: {
+                vars: {
+                  score: { $convert: { input: "$score", to: "double", onError: 0, onNull: 0 } },
+                  totalMarks: { $convert: { input: "$testDoc.totalMarks", to: "double", onError: 0, onNull: 0 } },
+                  accuracy: { $convert: { input: "$accuracy", to: "double", onError: false, onNull: false } },
+                },
+                in: {
+                  $cond: [
+                    { $gt: ["$$totalMarks", 0] },
+                    { $multiply: [{ $divide: ["$$score", "$$totalMarks"] }, 100] },
+                    { $cond: [{ $eq: ["$$accuracy", false] }, "$$score", "$$accuracy"] },
+                  ],
+                },
+              },
+            },
+          ],
+        },
+      ],
+    },
+    2,
+  ],
+};
 
 const getLeaderboard = asyncHandler(async (req, res) => {
   const m = await models.init();
@@ -154,77 +206,74 @@ const getLeaderboard = asyncHandler(async (req, res) => {
     userWhere.batchIds = { in: scopedBatchIds };
   }
 
-  const where = {
-    status: { in: REPORTABLE_SUBMISSION_STATUSES },
-    user: userWhere,
-    test: { collegeId },
-  };
+  // Ranking, attempt-collapse and pagination are pushed into MongoDB (same
+  // house style as report-analytics-aggregation.service.js): the previous code
+  // hydrated EVERY reportable submission for the scope into Node and sorted it
+  // in memory. The pipeline only materialises the requested page plus the
+  // deduplicated count.
+  const match = { status: { $in: REPORTABLE_SUBMISSION_STATUSES } };
+  if (testId) match.testId = idEquals(testId);
 
-  if (testId) {
-    where.testId = testId;
+  const userMatch = { "userDoc.collegeId": idEquals(userWhere.collegeId) };
+  if (userWhere.departmentId) {
+    userMatch["userDoc.departmentId"] = idEquals(userWhere.departmentId);
+  }
+  if (userWhere.batchIds?.in) {
+    userMatch["userDoc.batchIds"] = idIn(userWhere.batchIds.in);
   }
 
-  const submissions = await db.submission.findMany({
-    where,
-    include: {
-      user: {
-        select: {
-          id: true,
-          fullName: true,
-          studentId: true,
-          enrollNumber: true,
-          enrollmentNumber: true,
-        },
-      },
-      test: {
-        select: {
-          id: true,
-          title: true,
-          subject: true,
-          totalMarks: true,
-          evaluationRule: true,
-        },
+  const mongoDb = mongoose.connection.db;
+  const pipeline = [
+    { $match: match },
+    { $lookup: { from: "student", localField: "userId", foreignField: "_id", as: "userDocs" } },
+    { $lookup: { from: "test", localField: "testId", foreignField: "_id", as: "testDocs" } },
+    // A submission counts only when both joins resolve — the previous
+    // in-memory path dropped rows with a missing user/test the same way.
+    { $match: { "userDocs.0": { $exists: true }, "testDocs.0": { $exists: true } } },
+    { $addFields: { userDoc: { $first: "$userDocs" }, testDoc: { $first: "$testDocs" } } },
+    { $project: { userDocs: 0, testDocs: 0 } },
+    { $match: { ...userMatch, "testDoc.collegeId": idEquals(collegeId) } },
+    { $addFields: { timeSpentSeconds: { $ifNull: ["$timeSpentSeconds", 0] }, scorePercent: scorePercentExpression } },
+    // Collapse multiple attempts to one official row per (student, test) using
+    // the test's recorded evaluationRule (BEST_ATTEMPT / LAST_ATTEMPT), the DB
+    // side twin of dedupeByEvaluationRule(). Without this a student who is
+    // allowed several attempts appears once per attempt.
+    ...evaluationDedupeStages({ ruleField: "$testDoc.evaluationRule" }),
+    { $sort: { scorePercent: -1, timeSpentSeconds: 1, submittedAt: -1, _id: -1 } },
+    {
+      $facet: {
+        stats: [{ $count: "total" }],
+        rows: [{ $skip: skip }, { $limit: limit }],
       },
     },
-    orderBy: [{ submittedAt: "desc" }],
-  });
+  ];
 
-  // Collapse multiple attempts to one official row per (student, test) using the
-  // test's recorded evaluationRule (BEST_ATTEMPT / LAST_ATTEMPT). Without this a
-  // student who is allowed several attempts appears once per attempt.
-  const rows = dedupeByEvaluationRule(submissions.filter((entry) => entry?.user && entry?.test))
-    .map((entry) => ({
-      ...entry,
-      scorePercent: getSubmissionScorePercent(entry),
-    }))
-    .sort((a, b) => {
-      if (b.scorePercent !== a.scorePercent) return b.scorePercent - a.scorePercent;
-      return Number(a.timeSpentSeconds || 0) - Number(b.timeSpentSeconds || 0);
-    });
-  const pagedRows = rows.slice(skip, skip + limit);
+  const [facet] = await mongoDb.collection("submission").aggregate(pipeline, { allowDiskUse: true }).toArray();
+  const pagedRows = (facet && Array.isArray(facet.rows) ? facet.rows : []);
+  const total = Number((facet && facet.stats && facet.stats[0]?.total) || 0);
 
   const payload = {
-    data: pagedRows.map((entry, index) => ({
+    data: pagedRows.map((row, index) => ({
       rank: (page - 1) * limit + index + 1,
-      id: entry.id,
-      userId: entry.user.id,
-      studentName: entry.user.fullName,
-      studentId: getStudentNumber(entry.user),
-      testId: entry.test.id,
-      testName: entry.test.title,
-      subject: entry.test.subject,
-      score: entry.scorePercent,
-      rawScore: Number(entry.score || 0),
-      totalMarks: Number(entry.test?.totalMarks || 0),
-      percentage: entry.scorePercent,
-      accuracy: entry.scorePercent,
-      timeTakenSeconds: entry.timeSpentSeconds,
+      id: String(row._id),
+      userId: String(row.userId),
+      studentName: row.userDoc?.fullName,
+      studentId: getStudentNumber(row.userDoc || {}),
+      testId: String(row.testDoc?._id),
+      testName: row.testDoc?.title,
+      subject: row.testDoc?.subject,
+      score: row.scorePercent,
+      rawScore: Number(row.score || 0),
+      totalMarks: Number(row.testDoc?.totalMarks || 0),
+      percentage: row.scorePercent,
+      accuracy: row.scorePercent,
+      timeTakenSeconds: row.timeSpentSeconds,
     })),
     pagination: {
       page,
       limit,
-      total: rows.length,
-      totalPages: Math.ceil(rows.length / limit),
+      total,
+      totalPages: Math.ceil(total / limit),
     },
   };
 

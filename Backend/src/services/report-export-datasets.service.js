@@ -1,6 +1,7 @@
 const { ApiError } = require("../utils/http");
 const { MAX_REPORT_TESTS } = require("../constants/report-limits");
 const { PASS_THRESHOLD_PERCENT } = require("../utils/stats");
+const { dedupeByEvaluationRule } = require("./attempt-evaluation.service");
 
 // Spreadsheet export datasets shared by the admin/college-admin and super-admin
 // report exports. Both portals build their rows with their own scoping, then
@@ -74,6 +75,16 @@ const REPORT_EXPORT_DATASETS = {
   },
 };
 
+// Shown as a final row / sheet note when a loader hit its memory-safety ceiling,
+// so a capped export is never silently short.
+const EXPORT_TRUNCATION_NOTICE =
+  "NOTICE: export truncated — the source exceeded the safe export ceiling, so later rows are not included.";
+
+// Appends a visible notice row to a flat row set (CSV/XLSX). The notice lands in
+// the first column; the remaining cells stay empty.
+const appendTruncationNotice = (config, rows, truncated) =>
+  truncated ? [...rows, { [config.columns[0].key]: EXPORT_TRUNCATION_NOTICE }] : rows;
+
 const resolveExportDatasetConfig = (rawDataset) => {
   const dataset = String(rawDataset || "").trim();
   const config = REPORT_EXPORT_DATASETS[dataset];
@@ -85,6 +96,35 @@ const resolveExportDatasetConfig = (rawDataset) => {
 
 const getStudentNumber = (student = {}) => student.enrollNumber || student.enrollmentNumber || student.studentId || "-";
 
+/**
+ * Collapses each student's attempts at a test to the ONE attempt that test's
+ * evaluationRule selects (BEST_ATTEMPT by default, LAST_ATTEMPT when
+ * configured) via the shared attempt-evaluation helper — the same rule the
+ * on-screen deep-dive and leaderboard use. The old ad-hoc "highest
+ * scorePercent" comparisons here made every export a BEST_ATTEMPT report no
+ * matter what the admin configured. Loader attempts don't carry the rule, so
+ * it is resolved from the scoped test docs.
+ */
+const selectOfficialAttempts = ({ scope, attempts }) => {
+  const evaluationRuleByTestId = new Map(
+    (scope?.tests || []).map((test) => [String(test.id), test.evaluationRule])
+  );
+  return dedupeByEvaluationRule(
+    (Array.isArray(attempts) ? attempts : []).map((attempt) => ({
+      source: attempt,
+      userId: attempt.userId,
+      testId: attempt.testId,
+      // Score-percent is monotonic in the raw score within one test, so it is
+      // a valid BEST_ATTEMPT comparison key.
+      score: Number(attempt.scorePercent),
+      submittedAt: attempt.submittedAt || attempt.date || null,
+      attemptNumber: attempt.attemptNumber,
+      evaluationRule: evaluationRuleByTestId.get(String(attempt.testId)),
+    })),
+    (row) => row.evaluationRule
+  ).map((row) => row.source);
+};
+
 // Shapes scoped students + attempts into the input computeAtRisk expects. The
 // admin and super loaders return the same { scope, students, attempts } shape.
 const buildAtRiskStudentInput = ({ scope, students = [], attempts = [] }) => {
@@ -94,6 +134,12 @@ const buildAtRiskStudentInput = ({ scope, students = [], attempts = [] }) => {
     if (!attemptsByStudent.has(key)) attemptsByStudent.set(key, []);
     attemptsByStudent.get(key).push(attempt);
   }
+
+  // Resolve each attempt's test evaluationRule so computeAtRisk can collapse
+  // retakes to the official attempt (BEST_ATTEMPT / LAST_ATTEMPT).
+  const evaluationRuleByTestId = new Map(
+    (scope?.tests || []).map((test) => [String(test.id), test.evaluationRule])
+  );
 
   return students.map((student) => {
     const studentAttempts = attemptsByStudent.get(String(student.id)) || [];
@@ -105,7 +151,12 @@ const buildAtRiskStudentInput = ({ scope, students = [], attempts = [] }) => {
       batch: student.batch?.name || "-",
       assignedTests: scope?.testIds?.length || 0,
       violations: studentAttempts.reduce((sum, attempt) => sum + attempt.violations, 0),
-      attempts: studentAttempts.map((attempt) => ({ scorePercent: attempt.scorePercent, date: attempt.date })),
+      attempts: studentAttempts.map((attempt) => ({
+        scorePercent: attempt.scorePercent,
+        date: attempt.date,
+        testId: attempt.testId,
+        evaluationRule: evaluationRuleByTestId.get(String(attempt.testId)),
+      })),
     };
   });
 };
@@ -130,15 +181,11 @@ const parseExportTestIds = (raw) => {
 const buildTestResultRows = ({ scope, students = [], attempts = [] }) => {
   const testById = new Map((scope?.tests || []).map((test) => [String(test.id), test]));
   const studentById = new Map(students.map((student) => [String(student.id), student]));
-  const best = new Map();
-  for (const attempt of attempts) {
-    const key = `${attempt.userId}:${attempt.testId}`;
-    const current = best.get(key);
-    if (!current || attempt.scorePercent > current.scorePercent) best.set(key, attempt);
-  }
+  // One official attempt per student per test, chosen by the test's rule.
+  const officialAttempts = selectOfficialAttempts({ scope, attempts });
 
   const testOrder = [...testById.keys()];
-  return [...best.values()]
+  return officialAttempts
     .map((attempt) => {
       const test = testById.get(String(attempt.testId)) || {};
       const student = studentById.get(String(attempt.userId)) || {};
@@ -175,18 +222,18 @@ const buildConsolidatedStudentRows = ({ scope, students = [], attempts = [] }) =
   });
 
   const testById = new Map(ordered.map((test) => [String(test.id), test]));
-  const best = new Map();
-  for (const attempt of attempts) {
-    const key = `${String(attempt.userId)}:${String(attempt.testId)}`;
-    const current = best.get(key);
-    if (!current || Number(attempt.scorePercent || 0) > Number(current.scorePercent || 0)) {
-      best.set(key, attempt);
-    }
-  }
+  // Collapse to official attempt per (student,test) per that test's rule, so
+  // the consolidated Excel honours LAST_ATTEMPT/BEST_ATTEMPT as configured.
+  const officialByKey = new Map(
+    selectOfficialAttempts({ scope, attempts }).map((attempt) => [
+      `${String(attempt.userId)}:${String(attempt.testId)}`,
+      attempt,
+    ])
+  );
 
   return (Array.isArray(students) ? students : []).map((student) => {
     const cells = ordered.map((test) => {
-      const attempt = best.get(`${String(student.id)}:${String(test.id)}`);
+      const attempt = officialByKey.get(`${String(student.id)}:${String(test.id)}`);
       return {
         testId: String(test.id),
         title: test.title || "Untitled test",
@@ -219,4 +266,6 @@ module.exports = {
   REPORT_EXPORT_DATASETS,
   resolveExportDatasetConfig,
   buildAtRiskStudentInput,
+  EXPORT_TRUNCATION_NOTICE,
+  appendTruncationNotice,
 };

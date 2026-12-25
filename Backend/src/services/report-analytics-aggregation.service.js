@@ -3,6 +3,7 @@ const { scorePercentExpression, toObjectIdIfValid, normalizeMongoId } = require(
 const { clampPercent } = require("../utils/score");
 const { describeDistribution, PASS_THRESHOLD_PERCENT } = require("../utils/stats");
 const { REPORTABLE_SUBMISSION_STATUSES } = require("./report-scope.service");
+const { evaluationDedupeStages } = require("./attempt-evaluation.service");
 
 const toIdArray = (ids) => (Array.isArray(ids) ? ids : []).map((id) => toObjectIdIfValid(id));
 const getStudentNumber = (student = {}) => student.enrollNumber || student.enrollmentNumber || student.studentId || "-";
@@ -45,7 +46,15 @@ async function aggregateReportSubmissions({ collegeId, testIds, studentIds, date
     // through the rest of the pipeline. (Plain localField/foreignField joins:
     // sub-pipeline $lookups measured ~50% slower here.)
     { $lookup: { from: "test", localField: "testId", foreignField: "_id", as: "testDocs" } },
-    { $addFields: { test: { totalMarks: { $first: "$testDocs.totalMarks" }, subject: { $first: "$testDocs.subject" } } } },
+    {
+      $addFields: {
+        test: {
+          totalMarks: { $first: "$testDocs.totalMarks" },
+          subject: { $first: "$testDocs.subject" },
+          evaluationRule: { $first: "$testDocs.evaluationRule" },
+        },
+      },
+    },
     { $project: { testDocs: 0 } },
     { $addFields: { scorePercent: scorePercentExpression } },
     { $lookup: { from: "violation", localField: "_id", foreignField: "submissionId", as: "violationDocs" } },
@@ -98,7 +107,14 @@ async function aggregateReportSubmissions({ collegeId, testIds, studentIds, date
           },
           { $project: { _id: 1, submissions: 1, avgScore: 1, passing: 1, violations: 1, attemptedCount: { $size: "$attemptedUsers" } } },
         ],
+        // Per-student rollup honours the test's evaluationRule the same way the
+        // leaderboard and the student's per-test report do: each student's
+        // attempts at one test collapse to the single official attempt
+        // (BEST_ATTEMPT / LAST_ATTEMPT) before counting/averaging, so retakes
+        // no longer inflate testsTaken or skew avgScore. Violations are summed
+        // over the official attempts as well.
         byStudent: [
+          ...evaluationDedupeStages({ ruleField: "$test.evaluationRule" }),
           {
             $group: {
               _id: "$userId",

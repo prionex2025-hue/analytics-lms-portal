@@ -19,7 +19,7 @@ const buildDb = ({ recent = null, violationCount = 1 } = {}) => ({
     findFirst: jest.fn().mockResolvedValue(recent),
     create: jest.fn(async ({ data }) => ({ id: "violation-new", ...data })),
     update: jest.fn(async ({ where, data }) => ({ id: where.id, ...data })),
-    count: jest.fn().mockResolvedValue(violationCount),
+    findMany: jest.fn().mockResolvedValue([{ count: violationCount }]),
   },
 });
 

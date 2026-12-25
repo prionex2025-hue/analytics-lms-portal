@@ -1,0 +1,146 @@
+# LMS remediation • 25 December 2026
+
+Checked boxes record work performed, not release approval. See the companion reports for scope and exclusions.
+
+- [x] 1. Baseline main 01ca1ad, stored origin/main f97086a (+6/-4). No index changes or unmerged paths. Inspected both histories, changed paths, application and infrastructure entry points. Preserve all local work including deleted files. No merge or rewrite.
+- [ ] 1. Reconcile after containment in a clean reviewed branch. Two incoming patches are equivalent and the remaining pair introduce and delete cred. Do not merge tainted history.
+- [x] 2a. Confirmed GitHub main SHA and 1,065 historical lines. Ran all-ref/reflog scanner, enabled local hook. Random unissued student passwords and email setup replace predictable exports. Hardened production reset mode, claim transaction and refresh rotation.
+- [ ] 2b. Incident response approvals, live remediation, provider and cross-tab checks. First backend pass 588/596. Investigate auth mocks, event fixture, config isolation, grading reads.
+- [x] 3a. Transactional submission gate, ordered per-question saves, grading lease and recovery, server deadlines, active review gate, violation IDs, draft drain, HTTP 202 handling. Frontend 79/79. Backend rerun 595/596, corrected missing mock.
+- [ ] 3b. Real replica race, browser interruption and policy review. No live examination changes.
+- [x] 4a. Guarded queued claims, terminal failure persistence, concurrency and enqueue bounds, streamed JSON upload, size caps, date-only boundaries, pending metrics and official attempt selection.
+- [ ] 4b. Validate BullMQ with recovery and PDF/CSV parity on representative data.
+- [x] 5a. Bounded pool queue, indexed grading recovery, batched institution lookups and answer reuse. Production authorizations read current principals. Recheck plans and saturation with representative staging volumes.
+- [x] 6a. Single-flight student bootstrap, transient refresh handling, scoped expiry events, origin restrictions for cookie writes, student event privacy, stronger college checks. Dependency audit updates tested in progress.
+- [ ] 6b. Verify all user journeys, resource-level permissions, cross-tab and provider flows.
+- [x] 7a. Pinned SSH host file, CI SHA gate, health SHA and immutable tags, removed automatic migrations, pinned images, removed privileged cAdvisor and log collector socket, GPG backup and restore tooling.
+- [ ] 7b. Real host pin, reviewers, image provenance, offsite keys and restore drill require environment verification.
+- [x] 8a. Browser suite 7/7 after locked score and browser cache fixes. Replica controller race and in-flight draft edit regression passed. GPG archive restored into isolated Mongo. Redis drill recovered readiness. k6 at 50 and 800 completed, single-address 200 hit admission limits.
+- [ ] 8b. Final regression matrix, dependency checks and load measurements.
+- [ ] 9. Release assessment and residual actions
+
+## Pre-edit inventory
+
+97 modified, six deleted, 18 untracked. Path review includes lockfiles and deletions. Counts summarize added and removed lines at baseline. Do not stage in bulk.
+- `.github/workflows/ci.yml` +2 / −0
+- `.gitignore` +10 / −3
+- `Backend/.env.production.example` +0 / −225
+- `Backend/docs/superadmin-bootstrap-migration.md` +1 / −1
+- `Backend/package-lock.json` +16 / −7
+- `Backend/package.json` +2 / −1
+- `Backend/scripts/load/README.md` +1 / −1
+- `Backend/scripts/mongo/create-indexes.js` +22 / −0
+- `Backend/scripts/mongo/delete-students-by-batch.js` +26 / −1
+- `Backend/scripts/mongo/migrate-student-passout-fields.js` +15 / −0
+- `Backend/scripts/prod-readiness-check.js` +9 / −2
+- `Backend/src/config/db.js` +120 / −51
+- `Backend/src/config/env.js` +9 / −1
+- `Backend/src/controllers/Admin/auth.controller.js` +14 / −9
+- `Backend/src/controllers/Admin/batches.controller.js` +33 / −0
+- `Backend/src/controllers/Admin/events.controller.js` +4 / −1
+- `Backend/src/controllers/Admin/passout.controller.js` +89 / −9
+- `Backend/src/controllers/Admin/reports.controller.js` +81 / −48
+- `Backend/src/controllers/Admin/settings.controller.js` +1 / −1
+- `Backend/src/controllers/Admin/subjects.controller.js` +16 / −6
+- `Backend/src/controllers/Admin/tests.controller.js` +43 / −8
+- `Backend/src/controllers/Students/events.controller.js` +2 / −1
+- `Backend/src/controllers/Students/leaderboard.controller.js` +110 / −61
+- `Backend/src/controllers/Students/reports.controller.js` +30 / −3
+- `Backend/src/controllers/Students/tests.controller.js` +128 / −28
+- `Backend/src/controllers/SuperAdmin/admins.controller.js` +1 / −0
+- `Backend/src/controllers/SuperAdmin/advanced-reports.controller.js` +22 / −30
+- `Backend/src/controllers/SuperAdmin/auth.controller.js` +2 / −0
+- `Backend/src/controllers/SuperAdmin/departments.controller.js` +10 / −8
+- `Backend/src/controllers/SuperAdmin/reports.controller.js` +4 / −0
+- `Backend/src/controllers/SuperAdmin/settings.controller.js` +1 / −1
+- `Backend/src/controllers/SuperAdmin/students.controller.js` +25 / −2
+- `Backend/src/controllers/SuperAdmin/tests.controller.js` +9 / −7
+- `Backend/src/models/index.js` +1 / −0
+- `Backend/src/models/validation/question.schema.js` +6 / −7
+- `Backend/src/models/validation/user.schema.js` +4 / −0
+- `Backend/src/routes/Admin/passout.routes.js` +5 / −0
+- `Backend/src/routes/SuperAdmin/passout.routes.js` +5 / −0
+- `Backend/src/schemas/Admin/admin-core.schema.js` +28 / −0
+- `Backend/src/schemas/Admin/admin-tests.schema.js` +9 / −0
+- `Backend/src/services/admin-department-report.service.js` +28 / −1
+- `Backend/src/services/admin-report-queue.service.js` +13 / −2
+- `Backend/src/services/answer.service.js` +27 / −66
+- `Backend/src/services/at-risk.service.js` +33 / −5
+- `Backend/src/services/attempt-evaluation.service.js` +50 / −0
+- `Backend/src/services/clone.service.js` +6 / −7
+- `Backend/src/services/consolidated-xlsx-export.service.js` +15 / −1
+- `Backend/src/services/csv-export.service.js` +9 / −1
+- `Backend/src/services/duplicate-detection.service.js` +6 / −7
+- `Backend/src/services/passout-scheduler.service.js` +4 / −2
+- `Backend/src/services/passout.service.js` +125 / −21
+- `Backend/src/services/report-analytics-aggregation.service.js` +17 / −1
+- `Backend/src/services/report-export-datasets.service.js` +66 / −17
+- `Backend/src/services/report-metrics.service.js` +5 / −2
+- `Backend/src/services/report-scope.service.js` +7 / −0
+- `Backend/src/services/student-lifecycle.service.js` +103 / −3
+- `Backend/src/services/student-profile.service.js` +3 / −1
+- `Backend/src/services/student-review-policy.service.js` +8 / −11
+- `Backend/src/services/super-admin-report-queue.service.js` +16 / −3
+- `Backend/src/services/test.service.js` +61 / −23
+- `Backend/src/tests/unit/admin-reports.controller.test.js` +76 / −0
+- `Backend/src/tests/unit/cohort-trends.at-risk.service.test.js` +48 / −0
+- `Backend/src/tests/unit/config-security-guards.test.js` +18 / −0
+- `Backend/src/tests/unit/csv-export.service.test.js` +13 / −2
+- `Backend/src/tests/unit/report-metrics.service.test.js` +6 / −3
+- `Backend/src/tests/unit/report-scope.academic-status.test.js` +10 / −1
+- `Backend/src/tests/unit/report-workspace.binding.test.js` +3 / −0
+- `Backend/src/tests/unit/student-leaderboard.controller.test.js` +96 / −38
+- `Backend/src/tests/unit/student-lifecycle.promote-student.test.js` +47 / −1
+- `Backend/src/tests/unit/student-review-policy.service.test.js` +9 / −8
+- `Backend/src/tests/unit/student-tests.controller.test.js` +33 / −0
+- `Backend/src/tests/unit/super-admin-auth.controller.test.js` +2 / −0
+- `Backend/src/tests/unit/super-admin-tests.controller.test.js` +43 / −0
+- `DEPLOY.md` +2 / −22
+- `Frontend/package-lock.json` +3 / −3
+- `Frontend/src/app/Admin/router.jsx` +12 / −2
+- `Frontend/src/app/CollegeAdmin/router.jsx` +12 / −2
+- `Frontend/src/app/Students/router.jsx` +1 / −1
+- `Frontend/src/app/SuperAdmin/router.jsx` +14 / −2
+- `Frontend/src/components/Admin/Reports/ExportControls.jsx` +13 / −3
+- `Frontend/src/components/Admin/Reports/StudentTable.jsx` +15 / −5
+- `Frontend/src/components/Students/test-engine/ParagraphQuestion.jsx` +31 / −4
+- `Frontend/src/components/SuperAdmin/ImpersonationBanner.jsx` +0 / −49
+- `Frontend/src/components/SuperAdmin/SuperAdminPortalLayout.jsx` +0 / −2
+- `Frontend/src/components/SuperAdmin/navigation.js` +1 / −0
+- `Frontend/src/features/Admin/adminAuthSlice.js` +31 / −8
+- `Frontend/src/features/CollegeAdmin/collegeAdminAuthSlice.js` +32 / −8
+- `Frontend/src/features/SuperAdmin/superAdminAuthSlice.js` +25 / −5
+- `Frontend/src/hooks/useSuperAdminAuthState.js` +1 / −1
+- `Frontend/src/pages/Admin/LoginPage.jsx` +30 / −23
+- `Frontend/src/pages/CollegeAdmin/LoginPage.jsx` +1 / −176
+- `Frontend/src/pages/Students/EventsPage.jsx` +29 / −14
+- `Frontend/src/pages/Students/MyTestsPage.jsx` +9 / −2
+- `Frontend/src/pages/Students/OngoingTestsPage.jsx` +21 / −16
+- `Frontend/src/pages/Students/ProfilePage.jsx` +21 / −4
+- `Frontend/src/pages/SuperAdmin/PassoutManagementPage.jsx` +75 / −11
+- `Frontend/src/services/api.js` +93 / −39
+- `Frontend/src/services/httpClient.js` +20 / −7
+- `Frontend/src/services/studentApi.js` +8 / −7
+- `MODULE_TEST_IMPLEMENTATION_PLAN.md` +0 / −388
+- `PHASE_2_IMPLEMENTATION_REPORT.md` +0 / −302
+- `PRODUCTION_GO_LIVE_CHECKLIST.md` +0 / −208
+- `PRODUCTION_READINESS_REPORT.md` +0 / −150
+- untracked `Backend/scripts/seed-demo-data.js`
+- untracked `Backend/src/services/report-queue-failure.service.js`
+- untracked `Backend/src/tests/integration/student-resume-after-window.integration.test.js`
+- untracked `Backend/src/tests/unit/admin-batch-delete-batch-ids.test.js`
+- untracked `Backend/src/tests/unit/admin-subject-delete-resource-guard.test.js`
+- untracked `Backend/src/tests/unit/admin-test-delete-cascade.test.js`
+- untracked `Backend/src/tests/unit/create-indexes.specs.test.js`
+- untracked `Backend/src/tests/unit/report-export.evaluation-rule.test.js`
+- untracked `Backend/src/tests/unit/report-queue-failure.service.test.js`
+- untracked `Backend/src/tests/unit/student-events-available-spots.test.js`
+- untracked `Backend/src/tests/unit/super-admin-department-delete-guard.test.js`
+- untracked `Backend/src/tests/unit/super-admin-student-delete-cascade.test.js`
+- untracked `Frontend/.env.production`
+- untracked `Frontend/src/components/Students/test-engine/FillBlankQuestion.test.jsx`
+- untracked `Frontend/src/components/Students/test-engine/ParagraphQuestion.test.jsx`
+- untracked `Frontend/src/pages/Students/EventsPage.state.test.jsx`
+- untracked `Frontend/src/pages/SuperAdmin/PassoutRecordsPage.jsx`
+- untracked `Frontend/src/services/api.tokens.test.js`
+- untracked `LMS_REMEDIATION_TRACKER.md`

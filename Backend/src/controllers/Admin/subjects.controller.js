@@ -96,12 +96,22 @@ const deleteSubject = asyncHandler(async (req, res) => {
 
   await assertCanModifySharedQuestionEntry(db, req, subject, "subject");
 
-  const linkedQuestions = await db.questionBank.count({
-    where: { collegeId, subjectId: id },
-  });
+  const [linkedQuestions, linkedResources] = await Promise.all([
+    db.questionBank.count({
+      where: { collegeId, subjectId: id },
+    }),
+    db.resource.count({
+      where: { collegeId, subjectId: id },
+    }),
+  ]);
 
-  if (linkedQuestions > 0) {
-    throw new ApiError(409, "Cannot delete subject with existing questions", { questionCount: linkedQuestions }, "SUBJECT_IN_USE");
+  if (linkedQuestions > 0 || linkedResources > 0) {
+    throw new ApiError(
+      409,
+      "Cannot delete subject with existing questions or resources",
+      { questionCount: linkedQuestions, resourceCount: linkedResources },
+      "SUBJECT_IN_USE"
+    );
   }
 
   await db.subject.delete({ where: { id } });

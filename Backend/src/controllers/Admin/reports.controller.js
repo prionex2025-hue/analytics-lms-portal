@@ -1,3 +1,4 @@
+const { reportEnd } = require("../../services/report-limits");
 const models = require("../../models");
 const { enqueueReportJob } = require("../../services/admin-report-queue.service");
 const { generateAdminReportHTML } = require("../../services/report-formatter.service");
@@ -25,6 +26,8 @@ const {
   buildTestResultRows,
   buildConsolidatedStudentRows,
   parseExportTestIds,
+  EXPORT_TRUNCATION_NOTICE,
+  appendTruncationNotice,
 } = require("../../services/report-export-datasets.service");
 const { collectSubmissions } = require("../../services/submission-batch.service");
 const { getScopedDepartmentId } = require("../../utils/admin-scope");
@@ -50,6 +53,7 @@ const {
   resolveRequestReportScope,
   applyWorkspaceScope,
 } = require("../../services/report-scope.service");
+const { isStudentAssignedToTest } = require("../../services/student-test-assignment.service");
 
 const MAX_ANALYTICS_SUBMISSIONS = 20000;
 const toPercent = (value) => clampPercent(value);
@@ -97,39 +101,19 @@ const normalizeYearList = (values = []) =>
     ? [...new Set(values.map((value) => Number(value)).filter((value) => Number.isInteger(value) && value >= 1 && value <= 4))]
     : [];
 
-const isStudentAssignedToTest = (student = {}, test = null) => {
+/**
+ * Single authoritative audience predicate shared with student test visibility
+ * (`services/student-test-assignment.service.js`). Reports and exam access must
+ * resolve the same eligible set for a test, including academic targeting,
+ * years, college, department and batch membership.
+ */
+const isStudentEligibleForTest = (student = {}, test = null) => {
   if (!test?.id) return true;
-
-  const assignmentMethod = String(test.assignmentMethod || "").trim().toLowerCase();
-  const studentDepartmentId = normalizeId(student.departmentId);
   const studentBatchIds = getStudentBatchIds(student);
-  const testYears = normalizeYearList(test.years);
-
-  if (testYears.length > 0 && !testYears.includes(Number(student.year))) {
-    return false;
-  }
-
-  if (assignmentMethod === "everyone") {
-    return true;
-  }
-
-  if (assignmentMethod === "department_wise") {
-    const departmentIds = normalizeIdList([test.departmentId, ...(Array.isArray(test.assignedTo) ? test.assignedTo : [])]);
-    return departmentIds.length > 0 && departmentIds.includes(studentDepartmentId);
-  }
-
-  if (assignmentMethod === "batch_wise") {
-    const batchIds = getTestBatchIds(test);
-    return batchIds.length > 0 && studentBatchIds.some((batchId) => batchIds.includes(batchId));
-  }
-
-  const legacyDepartmentIds = normalizeIdList([test.departmentId, ...(Array.isArray(test.assignedTo) ? test.assignedTo : [])]);
-  const legacyBatchIds = getTestBatchIds(test);
-  return (
-    (legacyDepartmentIds.length > 0 && legacyDepartmentIds.includes(studentDepartmentId))
-    || (legacyBatchIds.length > 0 && studentBatchIds.some((batchId) => legacyBatchIds.includes(batchId)))
-    || (legacyDepartmentIds.length === 0 && legacyBatchIds.length === 0)
-  );
+  const assignedBatchIds = getTestBatchIds(test);
+  const hasBatchAssignment = assignedBatchIds.length > 0
+    && studentBatchIds.some((batchId) => assignedBatchIds.includes(batchId));
+  return isStudentAssignedToTest({ test, student, hasBatchAssignment });
 };
 
 const normalizeStudentYear = (value) => {
@@ -234,7 +218,7 @@ const getReportJobStatus = asyncHandler(async (req, res) => {
   });
 
   if (!job) {
-    return res.status(404).json({ message: "Report job not found" });
+    throw new ApiError(404, "Report job not found", null, "REPORT_JOB_NOT_FOUND");
   }
 
   assertReportJobDepartmentScope(req, job);
@@ -277,7 +261,7 @@ const buildReportAnalyticsPayload = async (req, queryOverrides = {}) => {
   const dateFrom = reportReq.query.dateFrom;
   const dateTo = reportReq.query.dateTo;
   const dateFromValue = toValidDate(dateFrom);
-  const dateToValue = toValidDate(dateTo);
+  const dateToValue = reportEnd(dateTo);
 
   const scope = await buildAdminReportScope({
     db,
@@ -296,6 +280,10 @@ const buildReportAnalyticsPayload = async (req, queryOverrides = {}) => {
       batchAssignments: { select: { batchId: true } },
       assessmentFormat: true,
       modules: true,
+      programmeId: true,
+      curriculumVersionId: true,
+      sectionIds: true,
+      academicTargeting: true,
     },
   });
 
@@ -338,7 +326,7 @@ const buildReportAnalyticsPayload = async (req, queryOverrides = {}) => {
     ? tests.find((test) => normalizeId(test.id) === normalizeId(testId)) || tests[0]
     : null;
   const reportStudents = hasSelectedTest
-    ? students.filter((student) => isStudentAssignedToTest(student, selectedTest))
+    ? students.filter((student) => isStudentEligibleForTest(student, selectedTest))
     : students;
   const scopedStudentIds = reportStudents.map((student) => String(student.id));
   const submissionStudentFilter = studentId
@@ -511,7 +499,15 @@ const buildReportAnalyticsPayload = async (req, queryOverrides = {}) => {
 
   const attendedRows = studentRows.filter((row) => row.testsTaken > 0);
   const ranked = [...attendedRows].sort((a, b) => b.avgScore - a.avgScore).map((item, index) => ({ ...item, rank: index + 1 }));
-  const avgScore = ranked.length ? ranked.reduce((sum, row) => sum + row.avgScore, 0) / ranked.length : 0;
+  // "Average score" is the attempt-weighted mean over reportable submissions —
+  // the same denominator as the Mongo facet aggregation
+  // (report-analytics-aggregation.service `overall.avgScore`), the SuperAdmin
+  // deep-dive, and the UI hint ("N submissions"). Deliberately NOT the mean of
+  // per-student means, which weighted a one-attempt student the same as a
+  // ten-attempt one.
+  const avgScore = scopedSubmissions.length
+    ? scopedSubmissions.reduce((sum, row) => sum + getScorePercent(row), 0) / scopedSubmissions.length
+    : 0;
   const passRate = scopedSubmissions.length
     ? (scopedSubmissions.filter((row) => getScorePercent(row) >= PASS_THRESHOLD_PERCENT).length / scopedSubmissions.length) * 100
     : 0;
@@ -549,15 +545,21 @@ const buildReportAnalyticsPayload = async (req, queryOverrides = {}) => {
   const departmentComparative = departments.map((department) => {
     const rows = studentRows.filter((row) => row.departmentId === department.id);
     const attendedDepartmentRows = rows.filter((row) => row.testsTaken > 0);
-    // A metric whose denominator is the set of attempts (or the set of graded
-    // submissions) is unavailable - not 0% - when nobody attempted. Zero-filling
-    // here would report "this department scored 0%" for students who never sat
-    // the test, which is a false statement about academic performance. A metric
-    // whose denominator is the enrolled cohort (participation) keeps a real 0%
-    // whenever students are registered, and is null only when there are none.
-    const deptAvg = attendedDepartmentRows.length ? attendedDepartmentRows.reduce((sum, row) => sum + row.avgScore, 0) / attendedDepartmentRows.length : null;
+    // Department/batch comparatives measure the same metrics at group
+    // granularity as the headline cards, so they use the same per-submission
+    // denominator ("Scored 40% or more" on submissions — frontend hint):
+    // averaging per-student means here would reintroduce a second pass-rate
+    // denominator inside one payload. A metric whose denominator is the set of
+    // attempts (or the set of graded submissions) is unavailable - not 0% -
+    // when nobody attempted. Zero-filling here would report "this department
+    // scored 0%" for students who never sat the test, which is a false
+    // statement about academic performance. A metric whose denominator is the
+    // enrolled cohort (participation) keeps a real 0% whenever students are
+    // registered, and is null only when there are none.
+    const deptSubmissions = scopedSubmissions.filter((row) => row.user?.departmentId === department.id);
+    const deptAvg = deptSubmissions.length ? deptSubmissions.reduce((sum, row) => sum + getScorePercent(row), 0) / deptSubmissions.length : null;
     const deptParticipation = rows.length ? (attendedDepartmentRows.length / rows.length) * 100 : null;
-    const deptPassRate = attendedDepartmentRows.length ? (attendedDepartmentRows.filter((row) => row.avgScore >= PASS_THRESHOLD_PERCENT).length / attendedDepartmentRows.length) * 100 : null;
+    const deptPassRate = deptSubmissions.length ? (deptSubmissions.filter((row) => getScorePercent(row) >= PASS_THRESHOLD_PERCENT).length / deptSubmissions.length) * 100 : null;
     return {
       departmentId: department.id,
       departmentName: department.name,
@@ -570,8 +572,12 @@ const buildReportAnalyticsPayload = async (req, queryOverrides = {}) => {
   const batchComparative = batches.map((batch) => {
     const rows = studentRows.filter((row) => row.batchId === batch.id || row.batchIds.includes(batch.id));
     const attendedBatchRows = rows.filter((row) => row.testsTaken > 0);
-    const value = attendedBatchRows.length ? attendedBatchRows.reduce((sum, row) => sum + row.avgScore, 0) / attendedBatchRows.length : null;
-    const pass = attendedBatchRows.length ? (attendedBatchRows.filter((row) => row.avgScore >= PASS_THRESHOLD_PERCENT).length / attendedBatchRows.length) * 100 : null;
+    const belongsToBatch = (user) =>
+      user?.batchId === batch.id ||
+      (Array.isArray(user?.batchIds) && user.batchIds.some((id) => String(id) === String(batch.id)));
+    const batchSubmissions = scopedSubmissions.filter((row) => belongsToBatch(row.user));
+    const value = batchSubmissions.length ? batchSubmissions.reduce((sum, row) => sum + getScorePercent(row), 0) / batchSubmissions.length : null;
+    const pass = batchSubmissions.length ? (batchSubmissions.filter((row) => getScorePercent(row) >= PASS_THRESHOLD_PERCENT).length / batchSubmissions.length) * 100 : null;
     const participation = rows.length ? (attendedBatchRows.length / rows.length) * 100 : null;
     return {
       batchId: batch.id,
@@ -691,7 +697,7 @@ const resolveDateFilters = (query = {}) => {
   const dateFromInput = query.dateFrom;
   const dateToInput = query.dateTo;
   const validDateFrom = toValidDate(dateFromInput);
-  const validDateTo = toValidDate(dateToInput);
+  const validDateTo = reportEnd(dateToInput);
 
   const result = {
     testId: toScalarQueryValue(query.testId),
@@ -893,7 +899,7 @@ const getReportTableDashboard = asyncHandler(async (req, res) => {
         ? {
             submittedAt: {
               ...(filters.dateFrom ? { gte: new Date(filters.dateFrom) } : {}),
-              ...(filters.dateTo ? { lte: new Date(filters.dateTo) } : {}),
+              ...(filters.dateTo ? { lte: reportEnd(filters.dateTo) } : {}),
             },
           }
         : {}),
@@ -1137,7 +1143,7 @@ const buildReportTestsPayload = async (req) => {
         ? {
             submittedAt: {
               ...(filters.dateFrom ? { gte: new Date(filters.dateFrom) } : {}),
-              ...(filters.dateTo ? { lte: new Date(filters.dateTo) } : {}),
+              ...(filters.dateTo ? { lte: reportEnd(filters.dateTo) } : {}),
             },
           }
         : {}),
@@ -1284,7 +1290,7 @@ const loadTestAttemptData = async ({ db, req, testId }) => {
             ? {
                 submittedAt: {
                   ...(filters.dateFrom ? { gte: new Date(filters.dateFrom) } : {}),
-                  ...(filters.dateTo ? { lte: new Date(filters.dateTo) } : {}),
+                  ...(filters.dateTo ? { lte: reportEnd(filters.dateTo) } : {}),
                 },
               }
             : {}),
@@ -1416,7 +1422,7 @@ const loadScopedAttempts = async ({ db, req, filters, onlyTestIds = null }) => {
     db,
     req,
     filters: { departmentId: filters.departmentId, batchId: filters.batchId },
-    testSelect: { id: true, title: true, subject: true, totalMarks: true, startsAt: true, endsAt: true, questions: { select: { marks: true } } },
+    testSelect: { id: true, title: true, subject: true, totalMarks: true, startsAt: true, endsAt: true, evaluationRule: true, questions: { select: { marks: true } } },
   });
 
   if (!scope.ok || scope.testIds.length === 0) return { ok: false };
@@ -1474,7 +1480,7 @@ const loadScopedAttempts = async ({ db, req, filters, onlyTestIds = null }) => {
             ? {
                 submittedAt: {
                   ...(filters.dateFrom ? { gte: new Date(filters.dateFrom) } : {}),
-                  ...(filters.dateTo ? { lte: new Date(filters.dateTo) } : {}),
+                  ...(filters.dateTo ? { lte: reportEnd(filters.dateTo) } : {}),
                 },
               }
             : {}),
@@ -1551,32 +1557,33 @@ const getReportAtRisk = asyncHandler(async (req, res) => {
     return res.status(200).json({ students: [], summary: { assessed: 0, atRisk: 0, critical: 0, high: 0, moderate: 0 } });
   }
 
-  const { scope, students, attempts } = data;
-  const assignedTests = scope.testIds.length;
-
-  const attemptsByStudent = new Map();
-  for (const attempt of attempts) {
-    const key = String(attempt.userId);
-    if (!attemptsByStudent.has(key)) attemptsByStudent.set(key, []);
-    attemptsByStudent.get(key).push(attempt);
-  }
-
-  const payload = students.map((student) => {
-    const studentAttempts = attemptsByStudent.get(String(student.id)) || [];
-    return {
-      id: student.id,
-      name: student.fullName || "Student",
-      rollNo: getStudentNumber(student),
-      department: student.department?.name || "-",
-      batch: student.batch?.name || "-",
-      assignedTests,
-      violations: studentAttempts.reduce((sum, attempt) => sum + attempt.violations, 0),
-      attempts: studentAttempts.map((attempt) => ({ scorePercent: attempt.scorePercent, date: attempt.date })),
-    };
-  });
+  // buildAtRiskStudentInput attaches each attempt's testId + evaluationRule so
+  // computeAtRisk averages official attempts only (same helper the export uses).
+  const payload = buildAtRiskStudentInput(data);
 
   res.status(200).json({ ...computeAtRisk({ students: payload }), truncated: Boolean(data.truncated) });
 });
+
+/**
+ * buildReportTestsPayload paginates with a hard 100-row page cap; page through
+ * every page so the "tests" export is not silently cut at the first 100 visible
+ * tests. Carries the loader's memory-safety `truncated` flag forward so the
+ * writers can surface it.
+ */
+const loadAllReportTestRows = async (req) => {
+  const rows = [];
+  let page = 1;
+  let totalPages = 1;
+  let truncated = false;
+  do {
+    const payload = await buildReportTestsPayload({ ...req, query: { ...req.query, page, limit: 100 } });
+    rows.push(...(Array.isArray(payload?.data) ? payload.data : []));
+    totalPages = Number(payload?.pagination?.totalPages) || 1;
+    truncated = truncated || Boolean(payload?.truncated);
+    page += 1;
+  } while (page <= totalPages);
+  return { rows, truncated };
+};
 
 /**
  * Assembles the export rows for a dataset. Reuses the same scoping and
@@ -1591,8 +1598,10 @@ const buildExportDataset = async (req, format = "csv") => {
 
   const filters = applyWorkspaceScope(resolveDateFilters(req.query || {}), req);
   let rows = [];
+  let truncated = false;
   if (dataset === "at-risk") {
     const data = await loadScopedAttempts({ db, req, filters });
+    truncated = Boolean(data.truncated);
     if (data.ok) {
       rows = computeAtRisk({ students: buildAtRiskStudentInput(data) }).students;
     }
@@ -1602,6 +1611,7 @@ const buildExportDataset = async (req, format = "csv") => {
       throw new ApiError(400, "testId is required to export item analysis", null, "TEST_ID_REQUIRED");
     }
     const data = await loadTestAttemptData({ db, req, testId });
+    truncated = Boolean(data.truncated);
     if (data.ok) {
       const questions = Array.isArray(data.test.questions) ? data.test.questions : [];
       const questionById = new Map(questions.map((question) => [String(question.id), question]));
@@ -1627,6 +1637,7 @@ const buildExportDataset = async (req, format = "csv") => {
   } else if (dataset === "results") {
     const testIds = parseExportTestIds(req.query.testIds);
     const data = await loadScopedAttempts({ db, req, filters, onlyTestIds: testIds });
+    truncated = Boolean(data.truncated);
     if (data.ok && data.scope?.testIds?.length > 1 && format !== "xlsx") {
       // A multi-test selection is a consolidated report: Excel only. A CSV of
       // one row per student per test stops being readable at this width.
@@ -1647,6 +1658,7 @@ const buildExportDataset = async (req, format = "csv") => {
       return {
         config,
         rows: [],
+        truncated: Boolean(data.truncated),
         consolidated: {
           titleReportLine: scopeLabel ? `${scopeLabel} - Consolidated Test Report` : "Consolidated Test Report",
           students: buildConsolidatedStudentRows(data),
@@ -1660,36 +1672,43 @@ const buildExportDataset = async (req, format = "csv") => {
     }
     rows = data.ok ? buildTestResultRows(data) : [];
   } else if (dataset === "tests") {
-    // Same builder the Tests tab uses, so the export can never diverge from it.
-    const payload = await buildReportTestsPayload({ ...req, query: { ...req.query, page: 1, limit: 100 } });
-    rows = Array.isArray(payload?.data) ? payload.data : [];
+    // Same builder the Tests tab uses (paged to exhaustion), so the export can
+    // never diverge from it or be silently capped at one page.
+    const all = await loadAllReportTestRows(req);
+    rows = all.rows;
+    truncated = all.truncated;
   }
 
-  return { config, rows };
+  return { config, rows, truncated };
 };
 
 const exportReportCsv = asyncHandler(async (req, res) => {
-  const { config, rows } = await buildExportDataset(req, "csv");
-  const csv = toCsv(config.columns, rows);
+  const { config, rows, truncated } = await buildExportDataset(req, "csv");
+  const csv = toCsv(config.columns, appendTruncationNotice(config, rows, truncated));
   res.setHeader("Content-Type", "text/csv; charset=utf-8");
   res.setHeader("Content-Disposition", `attachment; filename="${buildFileName(config.prefix)}"`);
   res.status(200).send(csv);
 });
 
 const exportReportXlsx = asyncHandler(async (req, res) => {
-  const { config, rows, consolidated } = await buildExportDataset(req, "xlsx");
+  const { config, rows, consolidated, truncated } = await buildExportDataset(req, "xlsx");
   if (consolidated) {
     const buffer = await buildConsolidatedResultsXlsx({
       titleReportLine: consolidated.titleReportLine || "Consolidated Test Report",
       tests: consolidated.tests,
       students: consolidated.students,
+      notice: truncated ? EXPORT_TRUNCATION_NOTICE : null,
     });
     res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
     res.setHeader("Content-Disposition", `attachment; filename="${buildConsolidatedFileName("consolidated-test-results")}"`);
     res.status(200).send(Buffer.from(buffer));
     return;
   }
-  const buffer = await buildXlsxBuffer({ sheetName: config.prefix, columns: config.columns, rows });
+  const buffer = await buildXlsxBuffer({
+    sheetName: config.prefix,
+    columns: config.columns,
+    rows: appendTruncationNotice(config, rows, truncated),
+  });
   res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
   res.setHeader("Content-Disposition", `attachment; filename="${buildXlsxFileName(config.prefix)}"`);
   res.status(200).send(Buffer.from(buffer));
@@ -1758,7 +1777,7 @@ const getReportStudentDetailDashboard = asyncHandler(async (req, res) => {
             ? {
                 createdAt: {
                   ...(filters.dateFrom ? { gte: new Date(filters.dateFrom) } : {}),
-                  ...(filters.dateTo ? { lte: new Date(filters.dateTo) } : {}),
+                  ...(filters.dateTo ? { lte: reportEnd(filters.dateTo) } : {}),
                 },
               }
             : {}),
@@ -2004,7 +2023,7 @@ const validateScopedFilters = async ({ db, type, filters, collegeId }) => {
 
   if (filters?.dateFrom && filters?.dateTo) {
     const from = new Date(filters.dateFrom);
-    const to = new Date(filters.dateTo);
+    const to = reportEnd(filters.dateTo);
     if (from > to) {
       return { ok: false, status: 422, message: "dateFrom cannot be later than dateTo" };
     }
@@ -2174,13 +2193,13 @@ const downloadReport = asyncHandler(async (req, res) => {
   });
 
   if (!job) {
-    return res.status(404).json({ message: "Report job not found" });
+    throw new ApiError(404, "Report job not found", null, "REPORT_JOB_NOT_FOUND");
   }
 
   assertReportJobDepartmentScope(req, job);
 
   if (job.status !== "COMPLETED") {
-    return res.status(409).json({ message: "Report is not ready" });
+    throw new ApiError(409, "Report is not ready", null, "REPORT_NOT_READY");
   }
 
   const expiresAt = job?.filters?.resultUrlExpiresAt ? new Date(job.filters.resultUrlExpiresAt) : null;
@@ -2269,13 +2288,13 @@ const regenerateReportLink = asyncHandler(async (req, res) => {
   });
 
   if (!job) {
-    return res.status(404).json({ message: "Report job not found" });
+    throw new ApiError(404, "Report job not found", null, "REPORT_JOB_NOT_FOUND");
   }
 
   assertReportJobDepartmentScope(req, job);
 
   if (job.status !== "COMPLETED") {
-    return res.status(409).json({ message: "Report is not ready" });
+    throw new ApiError(409, "Report is not ready", null, "REPORT_NOT_READY");
   }
 
   const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();

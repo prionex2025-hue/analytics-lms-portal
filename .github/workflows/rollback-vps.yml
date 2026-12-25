@@ -6,12 +6,6 @@ on:
       ref:
         description: "Release ref to roll back to (release/<timestamp> tag or commit SHA)"
         required: true
-        default: "release/latest"
-      run_migrations:
-        description: "Also re-run migrations/DB index stage (forward-only; leave off for a pure code rollback)"
-        required: false
-        type: boolean
-        default: false
 
 concurrency:
   group: deploy-vps
@@ -19,6 +13,7 @@ concurrency:
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
   rollback:
@@ -39,7 +34,7 @@ jobs:
           # Passed via env (not ${{ }} in the script) so the input can't inject shell.
           REF_INPUT: ${{ inputs.ref }}
         run: |
-          if ! printf '%s' "$REF_INPUT" | grep -qE '^[A-Za-z0-9._/-]+$'; then
+          if ! printf '%s' "$REF_INPUT" | grep -qE '^(release/[0-9]{8}T[0-9]{6}Z|[a-f0-9]{40})$'; then
             echo "::error::Invalid ref (only alphanumeric, . _ / - allowed): $REF_INPUT"
             exit 1
           fi
@@ -47,23 +42,33 @@ jobs:
           echo "Rolling back to ${REF_INPUT} -> ${SHA}"
           echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
 
+      - name: Require successful main push CI for this exact SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.ref.outputs.sha }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$SHA&status=success" --jq '.workflow_runs[0].head_sha')" = "$SHA"
+
       - name: Configure SSH
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
           VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
         run: |
           mkdir -p ~/.ssh
           printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/lms_key
           chmod 600 ~/.ssh/lms_key
-          ssh-keyscan -T 20 -H "$VPS_HOST" >> ~/.ssh/known_hosts
+          test -n "$VPS_KNOWN_HOSTS"
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/lms_hosts
+          ssh-keygen -F "$VPS_HOST" -f ~/.ssh/lms_hosts >/dev/null
 
       - name: Roll back to previous release
         env:
           ROLLBACK_SHA: ${{ steps.ref.outputs.sha }}
-          RUN_MIGRATIONS: ${{ inputs.run_migrations }}
         run: |
-          ssh -i ~/.ssh/lms_key "${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}" \
-            "ROLLBACK_SHA='$ROLLBACK_SHA' RUN_MIGRATIONS='$RUN_MIGRATIONS' APP_URL='$APP_URL' bash -s" << 'EOF'
+          ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/lms_hosts -o BatchMode=yes -i ~/.ssh/lms_key "${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}" \
+            "ROLLBACK_SHA='$ROLLBACK_SHA' APP_URL='$APP_URL' bash -s" << 'EOF'
           set -euo pipefail
 
           cd "${{ secrets.VPS_PATH }}"
@@ -76,28 +81,25 @@ jobs:
           fi
 
           echo "Pinning build to ${ROLLBACK_SHA}"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          echo "Previous SHA $(git rev-parse HEAD)"
           git checkout --detach "$ROLLBACK_SHA"
+          export RELEASE_SHA="$ROLLBACK_SHA"
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
 
           echo "Rebuilding Docker stack..."
           docker compose $CF build
-          docker compose $CF up -d
+          docker compose $CF up -d --wait --wait-timeout 240
+          for api in api1 api2 api3; do
+            test "$(docker compose $CF exec -T "$api" printenv RELEASE_SHA)" = "$RELEASE_SHA"
+          done
 
-          if [ "$RUN_MIGRATIONS" = "true" ]; then
-            echo "Re-running database migrations..."
-            docker compose $CF exec -T api1 npm run db:migrate:objectid-ids
-            docker compose $CF exec -T api1 npm run db:migrate:admin-access-profiles
-            docker compose $CF exec -T api1 npm run db:migrate:refresh-token-hashes
-            docker compose $CF exec -T api1 npm run db:migrate:violations
-            docker compose $CF exec -T api1 npm run db:create-indexes
-          fi
-
-          echo "Running production readiness check..."
           docker compose $CF exec -T api1 npm run prod:check
 
           echo "Waiting for ${APP_URL}/api/ready to come up healthy..."
           READY=0
           for i in $(seq 1 30); do
-            if curl -fsS "${APP_URL}/api/ready" > /dev/null 2>&1; then
+            if curl -fsS --max-time 8 "${APP_URL}/api/ready" | grep -Fq "$RELEASE_SHA"; then
               READY=1
               break
             fi
@@ -113,12 +115,4 @@ jobs:
           EOF
 
       # Re-tag so release/latest always points at what is actually running.
-      - name: Tag release
-        env:
-          ROLLBACK_SHA: ${{ steps.ref.outputs.sha }}
-        run: |
-          RELEASE_TAG="release/$(date -u +%Y%m%dT%H%M%SZ)"
-          git tag -f "$RELEASE_TAG" "$ROLLBACK_SHA"
-          git tag -f release/latest "$ROLLBACK_SHA"
-          git push origin "refs/tags/$RELEASE_TAG" "refs/tags/release/latest" --force
-          echo "Tagged ${ROLLBACK_SHA} as ${RELEASE_TAG}"
+      - run: echo "Rolled back to ${{ steps.ref.outputs.sha }}" >> "$GITHUB_STEP_SUMMARY"

@@ -12,9 +12,8 @@ const {
   isQuestionCorrect,
 } = require("../../services/test.service");
 const {
-  canRevealCorrectAnswers,
+  canReviewAttempt,
   isTestCompleted,
-  maskCorrectAnswer,
   resolveReviewMode,
 } = require("../../services/student-review-policy.service");
 const { createAuditLog } = require("../../services/audit.service");
@@ -36,14 +35,13 @@ const {
   autoAdvanceExpiredModules,
   buildModuleView,
 } = require("../../services/module-attempt.service");
-const { recordExamViolation } = require("../../services/exam-violation.service");
+const { recordExamViolation, countActionableViolations } = require("../../services/exam-violation.service");
 const {
   buildStudentAssignmentScope,
   isStudentAssignedToTest,
 } = require("../../services/student-test-assignment.service");
 
 const HEARTBEAT_STALE_SECONDS = 20;
-const HEARTBEAT_FORCE_AUTOSUBMIT_SECONDS = 15 * 60;
 const STUDENT_BLOCKED_TEST_STATUSES = new Set(["DRAFT", "ARCHIVED", "COMPLETED"]);
 const DEFAULT_TEST_INSTRUCTIONS = [
   "Read every question carefully before answering.",
@@ -71,6 +69,11 @@ const SENSITIVE_QUESTION_FIELDS = new Set([
   "explanations",
   "explanationVideoUrl",
   "explanation_video_url",
+  // `fingerprint` = sha256(prompt):sha256(options):sha256(correctAnswer).
+  // It is admin-side duplicate-detection material, but segment 3 lets a
+  // student brute-force the correct answer against the 3-4 visible options,
+  // so it must never reach a student payload.
+  "fingerprint",
   "is_correct",
   "isCorrect",
   "solution",
@@ -82,7 +85,7 @@ const stripSensitiveQuestionFields = (value) => {
     return value.map(stripSensitiveQuestionFields);
   }
 
-  if (!value || typeof value !== "object") {
+  if (!value || typeof value !== "object" || value instanceof Date) {
     return value;
   }
 
@@ -203,23 +206,34 @@ const isSubmissionExpired = (submission, session = null) => {
   return Number.isFinite(expiresAtMs) && Date.now() > expiresAtMs;
 };
 
-const hasTestEnded = (test = {}) => {
-  const endsAt = test?.endsAt || test?.endDate || test?.end_date || test?.ends_at;
-  if (!endsAt) return false;
-  const endsAtMs = new Date(endsAt).getTime();
-  return Number.isFinite(endsAtMs) && endsAtMs <= Date.now();
-};
-
-const assertStudentCanStartPublishedTest = (test = {}) => {
+const assertStudentCanStartPublishedTest = (test = {}, { allowCompleted = false } = {}) => {
   const status = String(test?.status || "").trim().toUpperCase();
+  // A COMPLETED test is normally closed, but the lifecycle sweep flips a test
+  // to COMPLETED as soon as its window ends, even when a student's personal
+  // attempt duration extends past the window. Resume is governed by the
+  // attempt's own expiry, so callers that have verified an unexpired
+  // IN_PROGRESS attempt may pass allowCompleted.
+  const allowCompletedStatus = allowCompleted && status === "COMPLETED" && test?.isPublished;
 
-  if (!test?.isPublished || STUDENT_BLOCKED_TEST_STATUSES.has(status)) {
+  if (!test?.isPublished || (STUDENT_BLOCKED_TEST_STATUSES.has(status) && !allowCompletedStatus)) {
     throw new ApiError(403, "Test is not available for students", null, "TEST_NOT_AVAILABLE");
   }
 };
 
 const assertStudentTestAccess = async ({ db, test, student }) => {
-  assertStudentCanStartPublishedTest(test);
+  // Permit access to a COMPLETED test when the student still holds an
+  // IN_PROGRESS attempt. Resume-vs-autosubmit is then decided by the attempt's
+  // own expiry downstream (startTest), not by the test window — an expired
+  // attempt is auto-submitted there rather than being hidden forever.
+  let allowCompleted = false;
+  if (String(test?.status || "").trim().toUpperCase() === "COMPLETED" && test?.isPublished) {
+    const submission = await db.submission.findFirst({
+      where: { userId: student.id, testId: test.id, status: "IN_PROGRESS" },
+    });
+    allowCompleted = Boolean(submission);
+  }
+
+  assertStudentCanStartPublishedTest(test, { allowCompleted });
 
   const assignedViaMapping = await db.testBatch.findFirst({
     where: {
@@ -245,7 +259,10 @@ const assertTestWindowOpen = (test = {}) => {
     process.env.NODE_ENV !== "production" &&
     String(process.env.K6_BYPASS_TEST_WINDOW || "").toLowerCase().match(/^(true|1|yes|on)$/);
 
-  if (!bypassWindow && (test.startsAt > now || test.endsAt < now)) {
+  // Consistent boundary with the lifecycle sweep (`endsAt: { lt: now }`) and
+  // summarizeStudentTest: a test is closed at the exact `endsAt` instant, so a
+  // start at that instant is rejected rather than racing the sweep.
+  if (!bypassWindow && (test.startsAt > now || test.endsAt <= now)) {
     throw new ApiError(403, "Test is not active", null, "TEST_NOT_ACTIVE");
   }
 
@@ -274,9 +291,14 @@ const summarizeStudentTest = ({ test, latestSubmission = null, activeSession = n
   const endsAt = test?.endsAt ? new Date(test.endsAt).getTime() : Number.NaN;
   const now = Date.now();
   const status = String(test?.status || "").toUpperCase();
-  const isWindowOpen = Number.isFinite(startsAt) && Number.isFinite(endsAt) && startsAt <= now && now <= endsAt;
+  const isWindowOpen = Number.isFinite(startsAt) && Number.isFinite(endsAt) && startsAt <= now && now < endsAt;
   const hasActiveAttempt = Boolean(activeSession && !activeSession.endedAt && latestSubmission?.status === "IN_PROGRESS");
   const attemptsRemaining = Math.max(attemptsAllowed - attemptsUsed, 0);
+  const isHardBlocked = !test.isPublished || status === "DRAFT" || status === "ARCHIVED";
+  const isStatusBlocked = isHardBlocked || STUDENT_BLOCKED_TEST_STATUSES.has(status);
+  // An existing attempt can be resumed even once the test is COMPLETED (that
+  // status is set by the window sweep, not by attempt completion).
+  const canResumeAttempt = Boolean(hasActiveAttempt && !isHardBlocked);
 
   return {
     id: test.id,
@@ -297,14 +319,19 @@ const summarizeStudentTest = ({ test, latestSubmission = null, activeSession = n
     hasActiveAttempt,
     activeSubmissionId: hasActiveAttempt ? latestSubmission.id : null,
     latestSubmissionStatus: latestSubmission?.status || null,
-    canStart: Boolean(test.isPublished && isWindowOpen && (hasActiveAttempt || attemptsRemaining > 0)),
-    blockedReason: !test.isPublished || STUDENT_BLOCKED_TEST_STATUSES.has(status)
-      ? "TEST_NOT_AVAILABLE"
-      : !isWindowOpen
-        ? now < startsAt ? "TEST_NOT_STARTED" : "TEST_ENDED"
-        : !hasActiveAttempt && attemptsRemaining <= 0
-          ? "MAX_ATTEMPTS_REACHED"
-          : null,
+    // `canStart` must reflect the same gates the endpoints apply: a
+    // DRAFT/ARCHIVED test is never startable, but an existing attempt stays
+    // resumable even after the window closes (the COMPLETED sweep).
+    canStart: Boolean(canResumeAttempt || (!isStatusBlocked && isWindowOpen && attemptsRemaining > 0)),
+    blockedReason: canResumeAttempt
+      ? null
+      : isStatusBlocked
+        ? "TEST_NOT_AVAILABLE"
+        : !isWindowOpen
+          ? now < startsAt ? "TEST_NOT_STARTED" : "TEST_ENDED"
+          : attemptsRemaining <= 0
+            ? "MAX_ATTEMPTS_REACHED"
+            : null,
   };
 };
 
@@ -416,10 +443,20 @@ const listOngoingTests = asyncHandler(async (req, res) => {
   const now = new Date();
   const tests = await db.test.findMany({
     where: {
-      ...buildStudentAssignmentScope(req.user),
-      startsAt: { lte: now },
-      endsAt: { gte: now },
-      isPublished: true,
+      AND: [
+        buildStudentAssignmentScope(req.user),
+        {
+          isPublished: true,
+          startsAt: { lte: now },
+          // A test whose window has closed is still "ongoing" for a student
+          // with an IN_PROGRESS attempt: resume is governed by the attempt's
+          // own expiry (see startTest), so it must remain resumable.
+          OR: [
+            { endsAt: { gte: now } },
+            { submissions: { some: { userId: req.user.id, status: "IN_PROGRESS" } } },
+          ],
+        },
+      ],
     },
     include: {
       questions: {
@@ -439,6 +476,16 @@ const listOngoingTests = asyncHandler(async (req, res) => {
     orderBy: { startsAt: "asc" },
   });
 
+  const activeTestIds = tests
+    .filter((test) => test.submissions[0]?.status === "IN_PROGRESS")
+    .map((test) => test.id);
+  const sessions = activeTestIds.length > 0
+    ? await db.testSession.findMany({
+        where: { userId: req.user.id, testId: { in: activeTestIds } },
+      })
+    : [];
+  const sessionByTestId = new Map(sessions.map((session) => [String(session.testId), session]));
+
   const payload = tests.map((test) => {
     const resolvedTest = attachResolvedTestConfiguration(test);
     const latestSubmission = test.submissions[0] || null;
@@ -450,6 +497,15 @@ const listOngoingTests = asyncHandler(async (req, res) => {
     const isCompleted = hasSubmitted && attemptsRemaining <= 0;
 
     const inProgressSubmission = latestSubmission?.status === "IN_PROGRESS" ? latestSubmission : null;
+    const session = sessionByTestId.get(String(test.id)) || null;
+    const startedAtMs = inProgressSubmission?.startedAt ? new Date(inProgressSubmission.startedAt).getTime() : 0;
+    const durationMins = Number(resolvedTest.durationMins || 0);
+    // The attempt's own hard cap outlives the test window when a student has
+    // extended time, so expose it separately from `endsAt` (window end).
+    const attemptExpiresAt = session?.expiresAt
+      || (startedAtMs > 0 && durationMins > 0
+        ? new Date(startedAtMs + durationMins * 60_000).toISOString()
+        : null);
     const totalQuestions = test.questions?.length || 0;
     const answered = (inProgressSubmission?.answers || []).filter(isAnswerProvided).length;
 
@@ -464,6 +520,7 @@ const listOngoingTests = asyncHandler(async (req, res) => {
     return {
       ...resolvedTest,
       progress,
+      attemptExpiresAt,
       violationCount: inProgressSubmission?.violations?.length || 0,
       submissionId: inProgressSubmission?.id || null,
       latestSubmissionStatus: latestSubmission?.status || null,
@@ -632,6 +689,27 @@ const startTest = asyncHandler(async (req, res) => {
         });
 
         if (submission && submission.status === "IN_PROGRESS") {
+          // Apply the same expiry guards as the main path before resuming, so
+          // an expired attempt is auto-submitted rather than
+          // reopened through the lock-timeout fallback.
+          const sessionExpired = new Date(existingSession.expiresAt) <= new Date();
+
+          if (sessionExpired) {
+            const completed = await completeSubmission({ submissionId: submission.id, autoSubmitted: true });
+            await db.testSession.updateMany({
+              where: { userId, testId, endedAt: null },
+              data: { endedAt: new Date(), connectionStatus: "OFFLINE" },
+            });
+            await clearExamState({ userId, testId });
+
+            throw new ApiError(
+              409,
+              "Test time expired. Submission auto-submitted.",
+              { submission: completed },
+              "TEST_TIME_EXPIRED"
+            );
+          }
+
           const cachedQuestions = await getStudentQuestionPayload(testId, test.questions);
           const scopedQuestions = scopeQuestionsToActiveModule(test, cachedQuestions, submission, existingSession);
           const presentedQuestions = applyStudentQuestionPresentation(test, scopedQuestions, submission.id);
@@ -683,7 +761,7 @@ const startTest = asyncHandler(async (req, res) => {
   const cachedQuestions = await getStudentQuestionPayload(testId, test.questions);
 
   // Resuming an in-progress attempt is governed by the attempt's own expiry
-  // (see isSubmissionExpired / forceAutoSubmit below), not the test window.
+  // (see isSubmissionExpired below), not the test window.
   // The window is only enforced when starting a *new* attempt, so a student
   // whose personal duration extends past endsAt can still resume.
   const now = new Date();
@@ -725,8 +803,8 @@ const startTest = asyncHandler(async (req, res) => {
       // Fall through to create a new session below.
     } else {
       const sessionExpired = new Date(existingSession.expiresAt) <= now;
-      const forceAutoSubmit = heartbeatAgeSeconds(existingSession.lastHeartbeatAt) > HEARTBEAT_FORCE_AUTOSUBMIT_SECONDS;
 
+      if (submission.status === "GRADING") throw new ApiError(409, "Grading in progress", null, "GRADING");
       if (submission.status !== "IN_PROGRESS") {
         await db.testSession.updateMany({
           where: { userId, testId, endedAt: null },
@@ -734,8 +812,8 @@ const startTest = asyncHandler(async (req, res) => {
         });
         await clearExamState({ userId, testId });
         // Fall through to create a new session below.
-      } else if (sessionExpired || forceAutoSubmit) {
-        // Auto-submit stale or expired attempts so they cannot be reopened.
+      } else if (sessionExpired) {
+        // Auto-submit expired attempts so they cannot be reopened.
         await completeSubmission({ submissionId: submission.id, autoSubmitted: true });
         await db.testSession.updateMany({
           where: { userId, testId, endedAt: null },
@@ -1038,16 +1116,6 @@ const getSession = asyncHandler(async (req, res) => {
   }
 
   const idleSeconds = heartbeatAgeSeconds(session.lastHeartbeatAt);
-  if (idleSeconds > HEARTBEAT_FORCE_AUTOSUBMIT_SECONDS) {
-    const completed = await completeSubmission({ submissionId: submission.id, autoSubmitted: true });
-    throw new ApiError(
-      409,
-      "Session expired due to inactivity. Submission auto-submitted.",
-      { submission: completed },
-      "SESSION_INACTIVITY_AUTOSUBMITTED"
-    );
-  }
-
   // MODULE_TEST: settle any expired module before returning the current view.
   let moduleSession = session;
   if (isModuleAttempt(submission.test)) {
@@ -1376,52 +1444,57 @@ const saveAnswer = asyncHandler(async (req, res) => {
     markedForReview: Boolean(markedForReview),
   };
 
-  // Re-assert the precondition atomically as late as possible before mutating.
-  // The status was checked above, but resolving the question and validating the
-  // module are several awaits wide, so a concurrent submit or auto-submit can
-  // close the attempt in that window. An answer written into an already-graded
-  // attempt is never scored, which silently costs the student marks for an
-  // answer they saved in time, so the write is conditional on IN_PROGRESS.
-  // This also doubles as the lastAutoSavedAt touch.
-  const stillOpen = await db.submission.updateMany({
-    where: { id: submissionId, userId: req.user.id, status: "IN_PROGRESS" },
-    data: { lastAutoSavedAt: new Date() },
-  });
-  if (!stillOpen || stillOpen.count === 0) {
-    throw new ApiError(409, "Submission already completed", null, "SUBMISSION_ALREADY_COMPLETED");
-  }
-
-  let answer = null;
-  if (!isAnswerProvided(normalizedAnswer) && !normalizedAnswer.markedForReview) {
-    const existing = await db.answer.findFirst({
-      where: {
-        submissionId,
-        questionId: resolvedQuestion.id,
+  const revision = req.body.revision;
+  const field = "answerRevisions." + Buffer.from(String(resolvedQuestion.id)).toString("hex");
+  const persist = async (tx) => {
+    if (isSubmissionExpired(submission, session)) throw new ApiError(409, "Test time expired", null, "TEST_TIME_EXPIRED");
+    const moduleEnd = session?.moduleExpiresAt || submission.moduleExpiresAt;
+    if (moduleEnd && new Date() >= new Date(moduleEnd)) throw new ApiError(409, "Module time expired", null, "MODULE_TIME_EXPIRED");
+    const stillOpen = await tx.submission.updateMany({
+      where: { id: submissionId, userId: req.user.id, status: "IN_PROGRESS",
+        ...(submission.currentModuleKey ? { currentModuleKey: submission.currentModuleKey } : {}),
+        ...(revision ? { OR: [{ [field]: null }, { [field]: { lte: revision } }] } : {}),
       },
+      data: { lastAutoSavedAt: new Date(), ...(revision ? { [field]: revision } : {}) },
     });
-
-    if (existing) {
-      await db.answer.delete({ where: { id: existing.id } });
+    if (!stillOpen || stillOpen.count === 0) {
+      throw new ApiError(409, "Submission already completed", null, "SUBMISSION_ALREADY_COMPLETED");
     }
-  } else {
-    answer = await db.answer.upsert({
-      where: {
-        submissionId_questionId: {
+
+    let answer = null;
+    if (!isAnswerProvided(normalizedAnswer) && !normalizedAnswer.markedForReview) {
+      const existing = await tx.answer.findFirst({
+        where: {
           submissionId,
           questionId: resolvedQuestion.id,
         },
-      },
-      update: {
-        selectedOption: normalizedAnswer.selectedOption,
-        selectedOptions: normalizedAnswer.selectedOptions,
-        answerText: normalizedAnswer.answerText,
-        answerBoolean: normalizedAnswer.answerBoolean,
-        markedForReview: normalizedAnswer.markedForReview,
-      },
-      create: normalizedAnswer,
-    });
-  }
+      });
 
+      if (existing) {
+        await tx.answer.delete({ where: { id: existing.id } });
+      }
+    } else {
+      answer = await tx.answer.upsert({
+        where: {
+          submissionId_questionId: {
+            submissionId,
+            questionId: resolvedQuestion.id,
+          },
+        },
+        update: {
+          selectedOption: normalizedAnswer.selectedOption,
+          selectedOptions: normalizedAnswer.selectedOptions,
+          answerText: normalizedAnswer.answerText,
+          answerBoolean: normalizedAnswer.answerBoolean,
+          markedForReview: normalizedAnswer.markedForReview,
+        },
+        create: normalizedAnswer,
+      });
+    }
+
+    return answer;
+  };
+  const answer = db.$transaction ? await db.$transaction(persist) : await persist(db);
 
   const [answersForProgress, questionCount, violationCount] = await Promise.all([
     db.answer.findMany({
@@ -1436,7 +1509,7 @@ const saveAnswer = asyncHandler(async (req, res) => {
       },
     }),
     db.question.count({ where: { testId: submission.testId } }),
-    db.violation.count({ where: { submissionId } }),
+    countActionableViolations(db, submissionId),
   ]);
   const answerCount = answersForProgress.filter(isAnswerProvided).length;
   const progress = questionCount > 0 ? Math.round((answerCount / questionCount) * 100) : 0;
@@ -1664,12 +1737,13 @@ const runModuleTransition = async ({ req, res, db, submissionId, fromModuleKey }
     throw new ApiError(404, "Submission not found");
   }
 
+  if (submission.status === "GRADING") return res.status(202).json({ inProgress: true });
   if (submission.status !== "IN_PROGRESS") {
     const summary = await calculateSubmissionScore(submissionId);
     await clearExamState({ userId: req.user.id, testId: submission.testId });
     return res.status(200).json({
       message: "Assessment already submitted",
-      submission,
+      submission: { ...submission, test: sanitizeQuestionForStudent(submission.test) },
       summary,
       alreadySubmitted: true,
       completed: true,
@@ -1691,6 +1765,7 @@ const runModuleTransition = async ({ req, res, db, submissionId, fromModuleKey }
   });
 
   if (result.status === "COMPLETED") {
+    if (result.submission?.status === "GRADING") return res.status(202).json({ inProgress: true });
     const completedSub = result.submission || (await db.submission.findUnique({ where: { id: submissionId } }));
     const summary = result.summary || (await calculateSubmissionScore(submissionId));
     await clearExamState({ userId: req.user.id, testId: submission.testId });
@@ -1796,7 +1871,12 @@ const submitTest = asyncHandler(async (req, res) => {
         where: { id: submissionId },
       });
 
-      if (submission && submission.userId === req.user.id && submission.status !== "IN_PROGRESS") {
+      if (!submission || submission.userId !== req.user.id) {
+        return res.status(404).json({ message: "Submission not found" });
+      }
+
+      if (submission.status === "GRADING") return res.status(202).json({ inProgress: true });
+      if (submission.status !== "IN_PROGRESS") {
         const summary = await calculateSubmissionScore(submissionId);
         await clearExamState({ userId: req.user.id, testId: submission.testId });
         return res.status(200).json({
@@ -1809,12 +1889,25 @@ const submitTest = asyncHandler(async (req, res) => {
 
       return res.status(202).json({
         message: "Submission is already being processed",
-        submission: submission || { id: submissionId },
+        submission: { id: submissionId },
         inProgress: true,
       });
     },
     task: async () => {
 
+  const submission = await db.submission.findUnique({
+    where: { id: submissionId },
+    include: { test: { select: { durationMins: true, assessmentFormat: true, modules: true } } },
+  });
+  if (!submission || submission.userId !== req.user.id || String(submission.testId) !== String(req.params.testId)) {
+    throw new ApiError(404, "Submission not found");
+  }
+
+  if (submission.status === "GRADING") return res.status(202).json({ inProgress: true });
+  if (submission.status !== "IN_PROGRESS") {
+    const summary = await calculateSubmissionScore(submissionId);
+    return res.status(200).json({ message: "Assessment already submitted", submission, summary, alreadySubmitted: true });
+  }
   const { session, clientSessionId } = await assertSessionOwnership({
     db,
     req,
@@ -1822,14 +1915,6 @@ const submitTest = asyncHandler(async (req, res) => {
     testId: req.params.testId,
     submissionId,
   });
-
-  const submission = await db.submission.findUnique({
-    where: { id: submissionId },
-    include: { test: { select: { durationMins: true, assessmentFormat: true, modules: true } } },
-  });
-  if (!submission || submission.userId !== req.user.id) {
-    throw new ApiError(404, "Submission not found");
-  }
 
   await upsertSessionHeartbeat({
     db,
@@ -1846,6 +1931,7 @@ const submitTest = asyncHandler(async (req, res) => {
       if (isSubmissionExpired(submission, session)) {
         const { submission: completed, summary: summaryExpired } =
           (await completeSubmission({ submissionId, autoSubmitted: true, withSummary: true })) || {};
+      if (completed?.status === "GRADING") return res.status(202).json({ inProgress: true });
         await clearExamState({ userId: req.user.id, testId: submission.testId });
         return res.status(200).json({
           message: "Assessment submitted automatically because time expired",
@@ -1856,22 +1942,12 @@ const submitTest = asyncHandler(async (req, res) => {
         });
       }
 
-      if (submission.status !== "IN_PROGRESS") {
-        const summary = await calculateSubmissionScore(submissionId);
-        await clearExamState({ userId: req.user.id, testId: submission.testId });
-        return res.status(200).json({
-          message: "Assessment already submitted",
-          submission,
-          summary,
-          alreadySubmitted: true,
-        });
-      }
-
       // withSummary reuses the score computed inside completeSubmission instead
       // of reloading test+questions+answers a second time — this runs at the
       // exam-end spike, when every submission hits it at once.
       const { submission: completed, summary } =
         (await completeSubmission({ submissionId, autoSubmitted: false, withSummary: true })) || {};
+      if (completed?.status === "GRADING") return res.status(202).json({ inProgress: true });
       await clearExamState({ userId: req.user.id, testId: completed.testId });
 
       await createAuditLog({
@@ -1961,7 +2037,17 @@ const getAttemptResult = asyncHandler(async (req, res) => {
   }
 
   if (submission.status === "IN_PROGRESS") {
-    if (isTestCompleted(submission.test) || hasTestEnded(submission.test)) {
+    // Auto-submit only when the attempt itself has run out (its own session
+    // expiry) — NOT merely because the test window
+    // closed. A student with extended time past endsAt must still be able to
+    // resume; viewing the result URL must not silently truncate the attempt.
+    const session = await db.testSession.findUnique({
+      where: { userId_testId: { userId: req.user.id, testId: submission.testId } },
+    });
+    const attemptExpired =
+      isSubmissionExpired(submission, session);
+
+    if (attemptExpired) {
       await completeSubmission({ submissionId: submission.id, autoSubmitted: true });
       submission = await db.submission.findUnique({
         where: { id: attemptId },
@@ -1992,6 +2078,7 @@ const getAttemptResult = asyncHandler(async (req, res) => {
     );
   }
 
+  if (submission.status === "GRADING") throw new ApiError(409, "Grading in progress", null, "GRADING");
   const summary = await calculateSubmissionScore(submission.id);
   const hydratedTest = attachResolvedTestConfiguration(submission.test);
   const totalMarks = getTestTotalMarks(submission.test);
@@ -2000,9 +2087,10 @@ const getAttemptResult = asyncHandler(async (req, res) => {
     score: Number(summary?.score ?? submission.score ?? 0),
   });
 
-  const revealQuestionDetails = canRevealCorrectAnswers(submission.test);
+  const revealQuestionDetails = await canReviewAttempt(db, submission.testId, submission.test);
   const testCompleted = isTestCompleted(submission.test);
   const reviewMode = revealQuestionDetails ? "show_all" : resolveReviewMode(submission.test);
+  let correctCount = 0;
   const question_breakdown = (submission.test?.questions || []).map((question) => {
     const answer = findAnswerForQuestion(submission.answers, question);
     const type = String(question.type || "").toUpperCase();
@@ -2012,8 +2100,9 @@ const getAttemptResult = asyncHandler(async (req, res) => {
         ? question.correctOptions
         : question.correctOption ?? question.correctText ?? question.correctBoolean
     );
-    const correctAnswer = maskCorrectAnswer(rawCorrectAnswer, submission.test);
+    const correctAnswer = revealQuestionDetails ? rawCorrectAnswer : null;
     const isCorrect = isQuestionCorrect(question, answer);
+    if (isCorrect) correctCount++;
 
     return {
       question_id: question.id,
@@ -2062,6 +2151,7 @@ const getAttemptResult = asyncHandler(async (req, res) => {
     percentage: scorePercent,
     score_percent: scorePercent,
     accuracy: scorePercent,
+    correct_count: correctCount,
     time_taken: Number(submission.timeSpentSeconds || 0),
     assessment_format: hydratedTest?.assessment_format || "OPEN_TEST",
     sections,
@@ -2110,4 +2200,8 @@ module.exports = {
   advanceModuleAttempt,
   getAttemptSession,
   getAttemptResult,
+  // Exported for regression tests only (see
+  // src/tests/unit/student-question-sanitizer.test.js): every student-facing
+  // question payload must pass through this sanitizer.
+  sanitizeQuestionsForStudent,
 };

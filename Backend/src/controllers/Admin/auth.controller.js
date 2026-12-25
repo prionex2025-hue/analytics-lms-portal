@@ -26,9 +26,16 @@ const { recordSecurityEvent } = require("../../services/security-audit.service")
 const { buildRefreshCookieOptions } = require("../../utils/refresh-cookie");
 
 const ADMIN_REFRESH_COOKIE = "lms_admin_refresh_token";
+const ADMIN_REFRESH_COOKIE_PATHS = ["/api/admin/auth", "/api/college-admin/auth"];
 
 const getRefreshCookieOptions = (path = "/api/admin/auth", { keepLoggedIn = false } = {}) =>
   buildRefreshCookieOptions({ path, keepLoggedIn });
+
+const setAdminRefreshCookies = (res, refreshToken, { keepLoggedIn = false } = {}) => {
+  ADMIN_REFRESH_COOKIE_PATHS.forEach((path) => {
+    res.cookie(ADMIN_REFRESH_COOKIE, refreshToken, getRefreshCookieOptions(path, { keepLoggedIn }));
+  });
+};
 
 const adminLogin = asyncHandler(async (req, res) => {
   const m = await models.init();
@@ -101,13 +108,14 @@ const adminLogin = asyncHandler(async (req, res) => {
     ownerField: "adminId",
     metadata: { keepLoggedIn: Boolean(keepLoggedIn) },
   });
-  const cookiePath = req.baseUrl && req.baseUrl.startsWith("/api/college-admin/auth")
-    ? "/api/college-admin/auth"
-    : "/api/admin/auth";
-  res.cookie(ADMIN_REFRESH_COOKIE, refreshToken, getRefreshCookieOptions(cookiePath, { keepLoggedIn }));
+  // The same login can redirect to either admin portal after the role is
+  // resolved. Issue a path-scoped cookie for both refresh endpoints so either
+  // portal can continue the session after that redirect.
+  setAdminRefreshCookies(res, refreshToken, { keepLoggedIn });
 
   res.status(200).json({
     accessToken,
+    keepLoggedIn: Boolean(keepLoggedIn),
     admin: toPublicAdmin({ ...admin, permissions }),
   });
 });
@@ -165,10 +173,7 @@ const adminRefresh = asyncHandler(async (req, res) => {
     principal: admin,
     metadata: { keepLoggedIn },
   });
-  const cookiePath = req.baseUrl && req.baseUrl.startsWith("/api/college-admin/auth")
-    ? "/api/college-admin/auth"
-    : "/api/admin/auth";
-  res.cookie(ADMIN_REFRESH_COOKIE, newRefreshToken, getRefreshCookieOptions(cookiePath, { keepLoggedIn }));
+  setAdminRefreshCookies(res, newRefreshToken, { keepLoggedIn });
 
   res.status(200).json({
     accessToken: newAccessToken,
@@ -201,7 +206,7 @@ const adminLogout = asyncHandler(async (req, res) => {
     logoutError ||= error;
   }
 
-  ["/api/admin/auth", "/api/college-admin/auth"].forEach((path) => {
+  ["/api", ...ADMIN_REFRESH_COOKIE_PATHS].forEach((path) => {
     res.clearCookie(ADMIN_REFRESH_COOKIE, getRefreshCookieOptions(path));
   });
   if (logoutError) throw logoutError;

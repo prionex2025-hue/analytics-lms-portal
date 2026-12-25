@@ -17,9 +17,7 @@
  * The run is deterministic (fixed PRNG seed), so the same numbers come out
  * every time and the generated reports are reproducible.
  *
- * SECURITY: the seeded accounts use fixed, publicly known passwords. Running
- * this against a production database would create a usable backdoor, so the
- * script refuses to do so (see assertNotProduction below).
+ * Seeded credentials are random and never issued or printed.
  */
 
 require("dotenv").config();
@@ -29,42 +27,18 @@ const dbClient = require("../../src/config/db");
 
 const DRY_RUN = process.argv.includes("--dry-run");
 const RESET = process.argv.includes("--reset");
-const FORCE = process.argv.includes("--i-know-this-is-not-production");
-
-// These accounts have hardcoded passwords that are in version control, so this
-// script must never be able to run against a real production database.
 const assertNotProduction = () => {
-  const nodeEnv = String(process.env.NODE_ENV || "").toLowerCase();
-  const uri = String(process.env.MONGODB_URI || "");
-  const pointsAtProduction =
-    nodeEnv === "production" || /(^|[^a-z])(prod|production)([^a-z]|$)/i.test(uri);
-
-  if (!pointsAtProduction) return;
-
-  if (FORCE) {
-    console.warn(
-      "[seed-demo-reports] WARNING: --i-know-this-is-not-production was passed; " +
-        "seeding accounts with publicly known passwords into a production database."
-    );
-    return;
+  if (!["test", "development"].includes(process.env.NODE_ENV) ||
+      /(^|[^a-z])prod(uction)?([^a-z]|$)/i.test(process.env.MONGODB_URI || "")) {
+    throw new Error("Demo seeding requires an isolated development or test database");
   }
-
-  console.error(
-    "[seed-demo-reports] REFUSING TO RUN.\n" +
-      "This script creates accounts with fixed, publicly known passwords " +
-      `(college admin: ${DEMO_ADMIN_EMAIL}).\n` +
-      `NODE_ENV=${nodeEnv || "(unset)"} and MONGODB_URI look like production.\n` +
-      "Set NODE_ENV=development, or pass --i-know-this-is-not-production if this " +
-      "is a genuine, isolated non-production database."
-  );
-  process.exit(1);
 };
 
 const DEMO_COLLEGE_CODE = "DEMO-RPT";
 const DEMO_COLLEGE_NAME = "Demo Reports College";
 const DEMO_ADMIN_EMAIL = "demo.college.admin@demoreports.test";
-const DEMO_ADMIN_PASSWORD = "DemoAdmin@2025";
-const DEMO_STUDENT_PASSWORD = "Demo@2025";
+const DEMO_ADMIN_PASSWORD = require("node:crypto").randomBytes(32).toString("hex");
+const DEMO_STUDENT_PASSWORD = require("node:crypto").randomBytes(32).toString("hex");
 
 const DEPARTMENTS = [
   { name: "Computer Science and Engineering", code: "CSE" },
@@ -545,8 +519,8 @@ const seed = async () => {
   });
 
   summary.credentials = {
-    collegeAdmin: { email: DEMO_ADMIN_EMAIL, password: DEMO_ADMIN_PASSWORD },
-    students: { emailPattern: demoEmail("cse", 0).replace("01@", "NN@"), password: DEMO_STUDENT_PASSWORD },
+    collegeAdmin: { email: DEMO_ADMIN_EMAIL },
+    students: { emailPattern: demoEmail("cse", 0).replace("01@", "NN@") },
   };
 
   return summary;
@@ -561,7 +535,7 @@ if (require.main === module) {
     })
     .catch(async (error) => {
       console.error(error.code || "DEMO_SEED_FAILED");
-      console.error(error.message);
+
       await dbClient.$disconnect().catch(() => {});
       process.exitCode = 1;
     });

@@ -19,6 +19,14 @@ if [ "${CONFIRM_RESTORE:-}" != "YES" ]; then
   exit 1
 fi
 
+. "$SCRIPT_DIR/archive.sh"
+umask 077
+DECRYPT_DIR=$(mktemp -d)
+trap 'rm -rf "$DECRYPT_DIR"' EXIT INT TERM
+decrypt_archive "$RESTORE_ARCHIVE" "$DECRYPT_DIR/restore.gz"
+RESTORE_ARCHIVE="$DECRYPT_DIR/restore.gz"
+gzip -t "$RESTORE_ARCHIVE"
+
 COMPOSE_FILE=${COMPOSE_FILE:-"$PROJECT_ROOT/docker-compose.production.yml"}
 
 if [ "${USE_DOCKER_COMPOSE_BACKUP:-true}" = "true" ]; then

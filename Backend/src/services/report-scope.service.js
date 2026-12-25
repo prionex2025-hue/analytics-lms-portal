@@ -117,6 +117,13 @@ const applyBatchMembership = (where, filters = {}) => {
 const buildCurrentReportWhere = (filters = {}) => {
   const where = {
     studentStatus: STUDENT_STATUS.ACTIVE,
+    // Aligned with the dashboards (Admin/SuperAdmin dashboard controllers add
+    // `isActive: true`): suspend flips `isActive` to false but leaves
+    // `studentStatus` ACTIVE, so without this a report counted suspended
+    // students its own dashboard excluded. Passout cohorts set studentStatus
+    // to PASSOUT (and isActive false) and are handled by
+    // buildPassoutReportWhere, which intentionally does NOT filter isActive.
+    isActive: true,
   };
   if (filters.collegeId) where.collegeId = filters.collegeId;
   const deptId = normalizeOptionalId(filters.departmentId);

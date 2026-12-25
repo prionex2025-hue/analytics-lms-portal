@@ -3,6 +3,11 @@ import { check, fail, sleep } from "k6";
 import { Counter, Rate, Trend } from "k6/metrics";
 
 const BASE_URL = __ENV.BASE_URL || "http://localhost:5000";
+if (!/^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?\/?$/.test(BASE_URL) &&
+    (!/^https:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(BASE_URL) || __ENV.AUTHORIZED_STAGING_ORIGIN !== BASE_URL)) {
+  throw new Error("Use loopback or an explicitly authorized HTTPS staging origin");
+}
+
 const STUDENTS_JSON = __ENV.STUDENTS_JSON || "";
 const STUDENT_IDENTIFIER = __ENV.STUDENT_IDENTIFIER || "";
 const STUDENT_PASSWORD = __ENV.STUDENT_PASSWORD || "";
@@ -60,6 +65,7 @@ const startSuccessRate = new Rate("exam_start_success");
 const answerLatency = new Trend("answer_save_latency_ms");
 
 export const options = {
+  maxRedirects: 0,
   tags: {
     profile: PROFILE || "custom",
   },
@@ -117,7 +123,7 @@ const expectOk = (response, label) => {
   if (!ok) {
     apiFailures.add(1, { route: label, status: String(response.status) });
     if (DEBUG_FAILURES) {
-      console.error(`${label} failed: status=${response.status} body=${String(response.body || "").slice(0, 500)}`);
+      console.error(`${label} failed: status=${response.status}`);
     }
   }
   check(response, {

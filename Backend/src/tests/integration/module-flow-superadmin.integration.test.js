@@ -9,7 +9,7 @@
  */
 const crypto = require("crypto");
 const { describe, it, expect, beforeAll, afterAll } = require("@jest/globals");
-const { MongoMemoryServer } = require("mongodb-memory-server");
+const { MongoMemoryReplSet } = require("mongodb-memory-server");
 const mongoose = require("mongoose");
 
 const models = require("../../models");
@@ -66,7 +66,7 @@ const q = (category, correct) => ({
 });
 
 beforeAll(async () => {
-  mem = await MongoMemoryServer.create();
+  mem = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
   await mongoose.connect(mem.getUri(), { dbName: "moduletest-sa" });
   const m = await models.init();
   db = m.dbClient;

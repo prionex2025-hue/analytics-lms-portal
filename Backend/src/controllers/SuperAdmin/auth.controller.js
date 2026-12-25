@@ -109,6 +109,7 @@ const performSuperAdminLogin = async (req, res) => {
 
   res.status(200).json({
     accessToken,
+    keepLoggedIn: Boolean(keepLoggedIn),
     superAdmin: toPublicSuperAdmin(updatedSuperAdmin),
   });
 };
@@ -165,6 +166,7 @@ const superAdminRefresh = asyncHandler(async (req, res) => {
 
   res.status(200).json({
     accessToken,
+    keepLoggedIn,
     sessionId: refreshRecord.id,
   });
 });

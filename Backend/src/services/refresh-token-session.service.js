@@ -25,10 +25,7 @@ const isExpired = (record) => {
 };
 
 const tokenLookupWhere = (refreshToken) => ({
-  OR: [
-    { tokenHash: hashRefreshToken(refreshToken) },
-    { token: refreshToken },
-  ],
+  tokenHash: hashRefreshToken(refreshToken),
 });
 
 const findRefreshTokenRecord = async ({ db, modelName, scope, refreshToken }) => {
@@ -38,13 +35,10 @@ const findRefreshTokenRecord = async ({ db, modelName, scope, refreshToken }) =>
   }
 
   const cached = await getCachedRefreshToken(scope, refreshToken);
-  if (cached) {
-    if (!cached.id) {
-      return cached;
-    }
+  if (cached?.id) {
 
     const freshRecord = await model.findUnique({ where: { id: cached.id } });
-    if (freshRecord) {
+    if (freshRecord?.tokenHash === hashRefreshToken(refreshToken)) {
       return freshRecord;
     }
   }
@@ -68,6 +62,7 @@ const createRefreshTokenRecord = async ({
   ownerField,
   type = null,
   metadata = {},
+  cache = true,
 }) => {
   const refreshToken = createRefreshToken(principal);
   const payload = verifyRefreshPayloadOrThrow(refreshToken);
@@ -83,7 +78,7 @@ const createRefreshTokenRecord = async ({
   }
 
   const refreshRecord = await db[modelName].create({ data });
-  await cacheRefreshToken(scope, refreshToken, refreshRecord);
+  if (cache) await cacheRefreshToken(scope, refreshToken, refreshRecord);
 
   return {
     refreshToken,
@@ -127,12 +122,16 @@ const assertRefreshTokenRecordUsable = async ({
   record,
   ownerId = null,
 }) => {
-  if (!record) {
+  if (!record || (ownerId && String(record[ownerField]) !== String(ownerId))) {
     throw invalidRefreshTokenError();
   }
 
   if (record.revokedAt) {
     await invalidateRefreshTokenRecord(scope, record);
+    const age = Date.now() - new Date(record.rotatedAt).getTime();
+    if (record.revokedReason === "rotated" && age >= 0 && age < 10000) {
+      throw new ApiError(409, "Session refresh already completed", null, "REFRESH_IN_PROGRESS");
+    }
     await revokeAllRefreshTokensForOwner({
       db,
       modelName,
@@ -163,51 +162,52 @@ const rotateRefreshTokenRecord = async ({
   type = null,
   metadata = {},
 }) => {
-  const model = db[modelName];
-  const rotatedAt = new Date();
-  const result = await model.updateMany({
-    where: {
-      ...tokenLookupWhere(oldRefreshToken),
-      revokedAt: null,
-    },
-    data: {
-      revokedAt: rotatedAt,
-      rotatedAt,
-      revokedReason: "rotated",
-    },
-  });
+  const claims = verifyRefreshPayloadOrThrow(oldRefreshToken);
+  if (claims.type !== "refresh" || String(claims.sub) !== String(principal.id) ||
+      Number(claims.tokenVersion || 0) !== Number(principal.tokenVersion || 0)) {
+    throw invalidRefreshTokenError();
+  }
+  const rotate = async (tx) => {
+    const model = tx[modelName];
+    const rotatedAt = new Date();
+    const result = await model.updateMany({
+      where: {
+        ...tokenLookupWhere(oldRefreshToken),
+        revokedAt: null,
+      },
+      data: {
+        revokedAt: rotatedAt,
+        rotatedAt,
+        revokedReason: "rotated",
+      },
+    });
 
-  await invalidateRefreshToken(scope, oldRefreshToken);
+    if ((result?.count || 0) < 1) {
+      throw new ApiError(409, "Session refresh already completed", null, "REFRESH_IN_PROGRESS");
+    }
 
-  if ((result?.count || 0) < 1) {
-    await revokeAllRefreshTokensForOwner({
-      db,
+    const rotated = await createRefreshTokenRecord({
+      db: tx,
+      cache: false,
       modelName,
       scope,
+      principal,
       ownerField,
-      ownerId: oldRecord?.[ownerField] || principal?.id,
-      reason: "refresh_rotation_conflict",
+      type,
+      metadata,
     });
-    throw invalidRefreshTokenError("REFRESH_TOKEN_REUSED");
-  }
 
-  const rotated = await createRefreshTokenRecord({
-    db,
-    modelName,
-    scope,
-    principal,
-    ownerField,
-    type,
-    metadata,
-  });
-
-  if (oldRecord?.id && rotated.refreshRecord?.id) {
-    await model.update({
-      where: { id: oldRecord.id },
-      data: { replacedByTokenId: rotated.refreshRecord.id },
-    }).catch(() => {});
-  }
-
+    if (oldRecord?.id && rotated.refreshRecord?.id) {
+      await model.update({
+        where: { id: oldRecord.id },
+        data: { replacedByTokenId: rotated.refreshRecord.id },
+      });
+    }
+    return rotated;
+  };
+  const rotated = db.$transaction ? await db.$transaction(rotate) : await rotate(db);
+  await invalidateRefreshToken(scope, oldRefreshToken);
+  await cacheRefreshToken(scope, rotated.refreshToken, rotated.refreshRecord);
   return rotated;
 };
 

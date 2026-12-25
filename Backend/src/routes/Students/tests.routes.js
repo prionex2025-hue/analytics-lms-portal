@@ -16,6 +16,7 @@ const {
   submitTest,
   advanceModuleAttempt,
 } = require("../../controllers/Students/tests.controller");
+const { enforceAcademicAccess, ACTIONS } = require("../../services/tenant-access.service");
 const {
   startTestSchema,
   agreeInstructionsSchema,
@@ -98,16 +99,20 @@ const examSubmitLimiter = createRateLimiter({
   message: "Submission is already in progress. Please wait for it to complete.",
 });
 
-router.get("/ongoing", authenticate, examListLimiter, listOngoingTests);
-router.get("/upcoming", authenticate, examListLimiter, listUpcomingTests);
-router.get("/:testId/access", authenticate, examSessionLimiter, validate(testIdOnlySchema), getTestAccessDetails);
-router.post("/:testId/agree", authenticate, examStartLimiter, validate(agreeInstructionsSchema), agreeToTestInstructions);
-router.post("/:testId/start", authenticate, examStartLimiter, validate(startTestSchema), startTest);
-router.get("/:testId/session", authenticate, examSessionLimiter, validate(testIdOnlySchema), getSession);
-router.post("/:testId/answer", authenticate, examAnswerLimiter, validate(saveAnswerSchema), saveAnswer);
-router.post("/:testId/heartbeat", authenticate, examHeartbeatLimiter, validate(heartbeatSchema), heartbeatTest);
-router.post("/:testId/violation", authenticate, examViolationLimiter, validate(violationSchema), reportViolation);
-router.post("/:testId/submit", authenticate, examSubmitLimiter, validate(submitSchema), submitTest);
-router.post("/:testId/module/advance", authenticate, examSubmitLimiter, validate(advanceModuleSchema), advanceModuleAttempt);
+const studentReadGuard = enforceAcademicAccess({ action: ACTIONS.READ, allowReadOnly: true });
+const examStartGuard = enforceAcademicAccess({ action: ACTIONS.EXAM_START });
+const examSubmitGuard = enforceAcademicAccess({ action: ACTIONS.EXAM_SUBMIT, allowReadOnly: true });
+
+router.get("/ongoing", authenticate, studentReadGuard, examListLimiter, listOngoingTests);
+router.get("/upcoming", authenticate, studentReadGuard, examListLimiter, listUpcomingTests);
+router.get("/:testId/access", authenticate, studentReadGuard, examSessionLimiter, validate(testIdOnlySchema), getTestAccessDetails);
+router.post("/:testId/agree", authenticate, examStartGuard, examStartLimiter, validate(agreeInstructionsSchema), agreeToTestInstructions);
+router.post("/:testId/start", authenticate, examStartGuard, examStartLimiter, validate(startTestSchema), startTest);
+router.get("/:testId/session", authenticate, studentReadGuard, examSessionLimiter, validate(testIdOnlySchema), getSession);
+router.post("/:testId/answer", authenticate, examSubmitGuard, examAnswerLimiter, validate(saveAnswerSchema), saveAnswer);
+router.post("/:testId/heartbeat", authenticate, examSubmitGuard, examHeartbeatLimiter, validate(heartbeatSchema), heartbeatTest);
+router.post("/:testId/violation", authenticate, examSubmitGuard, examViolationLimiter, validate(violationSchema), reportViolation);
+router.post("/:testId/submit", authenticate, examSubmitGuard, examSubmitLimiter, validate(submitSchema), submitTest);
+router.post("/:testId/module/advance", authenticate, examSubmitGuard, examSubmitLimiter, validate(advanceModuleSchema), advanceModuleAttempt);
 
 module.exports = router;

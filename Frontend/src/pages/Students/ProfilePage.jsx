@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { BadgeCheck, Building2, Calendar, Camera, GraduationCap, Hash, Layers, Loader2, Mail, School, User } from "lucide-react";
 import { toast } from "sonner";
@@ -16,6 +16,21 @@ export default function ProfilePage() {
   const queryClient = useQueryClient();
   const [uploadPreview, setUploadPreview] = useState("");
   const [uploading, setUploading] = useState(false);
+  const previewUrlRef = useRef("");
+
+  const releasePreview = useCallback(() => {
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+      previewUrlRef.current = "";
+    }
+    setUploadPreview("");
+  }, []);
+
+  useEffect(() => () => {
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+    }
+  }, []);
 
   const profileQuery = useQuery(profileQueryOptions());
   const user = profileQuery.data;
@@ -43,11 +58,11 @@ export default function ProfilePage() {
         ...(prev || {}),
         avatarUrl: nextUrl || prev?.avatarUrl,
       }));
-      setUploadPreview("");
+      releasePreview();
       toast.success("Avatar updated successfully.");
     },
     onError: (error) => {
-      setUploadPreview("");
+      releasePreview();
       toast.error(error?.message || "Avatar upload failed.");
     },
     onSettled: () => {
@@ -73,12 +88,14 @@ export default function ProfilePage() {
 
     try {
       const cropped = await cropImageToSquare(file);
+      releasePreview();
       const localPreview = URL.createObjectURL(cropped);
+      previewUrlRef.current = localPreview;
       setUploadPreview(localPreview);
       setUploading(true);
       uploadMutation.mutate(cropped);
     } catch (error) {
-      setUploadPreview("");
+      releasePreview();
       toast.error(error?.message || "Unable to process avatar image.");
     }
   };

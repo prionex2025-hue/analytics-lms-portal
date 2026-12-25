@@ -252,7 +252,7 @@ const processBulkImportJob = async ({ jobId, collegeId, superAdminId, csvData })
       });
 
       result.created += 1;
-      result.credentials.push({ row: row.__row, identifier: email, studentId, password: generatedPassword });
+      result.credentials.push({ row: row.__row, identifier: email, studentId });
     }
 
     await db.reportJob.update({
@@ -364,7 +364,10 @@ const getStudentsGlobal = asyncHandler(async (req, res) => {
     ...(studentId ? { id: studentId } : {}),
     ...(filters.length ? { AND: filters } : {}),
   };
-  const where = req.query.studentScope ? appendLifecycleFilters(baseWhere, req.query) : baseWhere;
+  // Default to CURRENT/ACTIVE scope so passout students never leak into the
+  // active student management list unless the caller explicitly requests the
+  // passout scope via ?studentScope=passout.
+  const where = appendLifecycleFilters(baseWhere, req.query);
 
   const [items, total] = await Promise.all([
     db.student.findMany({
@@ -523,7 +526,7 @@ const resetStudentPassword = asyncHandler(async (req, res) => {
 
   res.status(200).json({
     message: "Student password reset",
-    password: resetPassword,
+    setupViaEmail: true,
   });
 });
 
@@ -629,7 +632,7 @@ const createStudentGlobal = asyncHandler(async (req, res) => {
     credentials: {
       identifier: student.email,
       studentId: student.studentId,
-      password: plainPassword,
+    setupViaEmail: true,
     },
   });
 });
@@ -793,7 +796,27 @@ const deleteStudentGlobal = asyncHandler(async (req, res) => {
     throw new ApiError(400, `Typed acknowledgment mismatch. Expected: ${expectedConfirmation}`);
   }
 
-  await db.student.delete({ where: { id: studentId } });
+  // Cascade every exam record keyed by this student's userId before the student
+  // document itself, so a delete never orphans submissions/answers/violations,
+  // live sessions, instruction agreements or resource engagement rows.
+  await db.$transaction(async (tx) => {
+    const submissions = await tx.submission.findMany({
+      where: { userId: studentId },
+      select: { id: true },
+    });
+    const submissionIds = submissions.map((item) => item.id);
+
+    if (submissionIds.length > 0) {
+      await tx.answer.deleteMany({ where: { submissionId: { in: submissionIds } } });
+      await tx.violation.deleteMany({ where: { submissionId: { in: submissionIds } } });
+    }
+    await tx.submission.deleteMany({ where: { userId: studentId } });
+    await tx.testSession.deleteMany({ where: { userId: studentId } });
+    await tx.testInstructionAgreement.deleteMany({ where: { userId: studentId } });
+    await tx.resourceView.deleteMany({ where: { userId: studentId } });
+    await tx.resourceDownload.deleteMany({ where: { userId: studentId } });
+    await tx.student.delete({ where: { id: studentId } });
+  });
   await revokeStudentRefreshTokens(db, studentId);
 
   await createAuditLog({

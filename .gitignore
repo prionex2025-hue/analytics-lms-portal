@@ -35,6 +35,26 @@ Backend/.nyc_output/
 Backend/k6-summary*.json
 Backend/scripts/load/*.json
 Frontend/lint-output*.txt
-docker compose $CF exec api1 npm run create -- \
-  --name="<SuperAdmin Name>" --email="<superadmin@yourdomain.com>" --password="<generate-a-random-password>" 
-docker compose $CF exec api1 npm run verify
+
+# Verification / audit scratch artifacts (never commit)
+verify-phase3*.sh
+verification-*.log
+verification-detailed*.log
+
+# Student PII exports
+*.xlsx
+CKCET*
+# Sensitive imports, dumps and keys
+*.pem
+*.p12
+*.key
+*.pfx
+*.bson
+*.archive
+*.dump
+*.csv
+*.xls
+*.xlsx
+credentials.*
+student_accounts*.json
+*.age

@@ -46,6 +46,7 @@ const saveAnswerSchema = z.object({
     selectedOptions: z.array(z.string()).optional().nullable(),
     answerText: z.string().optional().nullable(),
     answerBoolean: z.boolean().optional().nullable(),
+    revision: z.number().int().positive().safe().optional(),
     markedForReview: z.boolean().optional(),
     clientSessionId: optionalClientSessionId,
   }),
@@ -62,6 +63,7 @@ const saveAnswerCompatSchema = z.object({
     selectedOptions: z.array(z.string()).optional().nullable(),
     answerText: z.string().optional().nullable(),
     answerBoolean: z.boolean().optional().nullable(),
+    revision: z.number().int().positive().safe().optional(),
     markedForReview: z.boolean().optional(),
     clientSessionId: optionalClientSessionId,
   }),
@@ -147,7 +149,7 @@ const violationSchema = z.object({
   body: z.object({
     submissionId: z.string().min(1),
     type: violationTypeSchema,
-    metadata: z.record(z.any()).optional(),
+    metadata: z.record(z.string(), z.any()).optional(),
     clientSessionId: optionalClientSessionId,
   }),
   params: paramsWithTestId,
@@ -196,7 +198,7 @@ const submitAttemptCompatSchema = z.object({
 const violationCompatSchema = z.object({
   body: z.object({
     type: violationTypeSchema,
-    metadata: z.record(z.any()).optional(),
+    metadata: z.record(z.string(), z.any()).optional(),
     clientSessionId: optionalClientSessionId,
   }),
   params: z.object({

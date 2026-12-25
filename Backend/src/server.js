@@ -22,6 +22,9 @@ server.requestTimeout = env.httpServer.requestTimeoutMs;
 initSocket(server, env.frontendOrigins || [env.frontendOrigin]);
 
 let shutdownPromise = null;
+let gradingSweep;
+let reportSweep;
+let recovering;
 
 const closeHttpServer = () =>
   new Promise((resolve) => {
@@ -51,6 +54,9 @@ const runShutdown = async (signal) => {
 
   // 2. Stop background loops and move websocket clients to other replicas.
   stopHeartbeatFlush();
+  clearInterval(gradingSweep);
+  clearInterval(reportSweep);
+  await recovering;
   stopTestLifecycleSweep();
   stopPassoutEligibilitySweep();
   disconnectAllSockets();
@@ -199,6 +205,14 @@ const startServer = async () => {
   // Keep stored test statuses truthful: SCHEDULED -> LIVE at startsAt and
   // -> COMPLETED at endsAt, with socket notifications, instead of relying on
   // read-time derivation everywhere.
+  const { recoverGrading } = require("./services/test.service");
+  gradingSweep = setInterval(() => {
+    if (recovering) return;
+    recovering = recoverGrading(db)
+      .catch(() => logger.error("grading.recovery_failed"))
+      .finally(() => { recovering = null; });
+  }, 30000);
+  gradingSweep.unref();
   startTestLifecycleSweep({ getDb: async () => db });
   startPassoutEligibilitySweep({ getDb: async () => db });
 
@@ -229,9 +243,21 @@ const startServer = async () => {
     // Queue recovery is a consumer-side task: only the worker replica requeues
     // stale jobs, so multiple web replicas don't race on startup.
     if (env.worker.enabled) {
-      recoverReportQueues().catch((error) => {
-        console.warn("Report queue recovery skipped:", error?.message || "unknown error");
-      });
+      let running = false;
+      const recover = async () => {
+        if (running || shutdownPromise) return;
+        running = true;
+        try {
+          await recoverReportQueues();
+        } catch {
+          logger.warn("report.recovery_failed");
+        } finally {
+          running = false;
+        }
+      };
+      void recover();
+      reportSweep = setInterval(recover, 60000);
+      reportSweep.unref();
     }
   });
 };

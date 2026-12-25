@@ -34,6 +34,7 @@ import {
 import { DataTable, EmptyState, FormField, PageHeader, PaginationBar, SearchInput, SectionCard, StatusBadge } from "@/components/common/page-kit";
 import { cn } from "@/lib/utils";
 import { ASSESSMENT_FORMATS, normalizeAssessmentFormat } from "@/lib/testConfig";
+import { formatTestAudience } from "@/lib/testAudience";
 
 const STATUS_TONE = {
   DRAFT: "neutral",
@@ -441,7 +442,7 @@ export default function ManageTestsPage() {
       key: "target",
       header: "Target",
       className: "text-text-secondary",
-      cell: (test) => `${test?.department?.name || "Department"} · ${test?.batchAssignments?.length || 0} batches`,
+      cell: (test) => formatTestAudience(test),
     },
     {
       key: "dates",

@@ -28,8 +28,19 @@ describe("csv export", () => {
     expect(escapeCell("=cmd|'/c calc'!A1")).toBe("'=cmd|'/c calc'!A1");
     expect(escapeCell("+1234")).toBe("'+1234");
     expect(escapeCell("@SUM(A1)")).toBe("'@SUM(A1)");
-    // A leading minus is also a formula lead-in.
-    expect(escapeCell("-5")).toBe("'-5");
+    // A non-numeric leading minus is still a formula lead-in.
+    expect(escapeCell("-cmd|'/c calc'!A1")).toBe("'-cmd|'/c calc'!A1");
+    expect(escapeCell("- 5")).toBe("'- 5");
+  });
+
+  it("leaves genuine negative numbers unescaped so they stay numeric", () => {
+    // Regression: the formula guard used to prefix `'` to every "-", turning
+    // discrimination "-0.0540" into text and breaking numeric column sums.
+    expect(escapeCell("-5")).toBe("-5");
+    expect(escapeCell("-0.0540")).toBe("-0.0540");
+    expect(escapeCell("-12.5")).toBe("-12.5");
+    expect(escapeCell("-1.5e-4")).toBe("-1.5e-4");
+    expect(escapeCell(-7.25)).toBe("-7.25");
   });
 
   it("renders null and undefined as empty cells", () => {

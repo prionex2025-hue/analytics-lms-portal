@@ -654,6 +654,12 @@ const deleteBatch = asyncHandler(async (req, res) => {
   }
   assertAdminDepartmentScope(req, batch.departmentId, "Batch is outside the admin department scope");
 
+  // Students can hold membership through the scalar `batchId` (detached above)
+  // *or* through the `batchIds` array — purge the deleted batch from the array
+  // too, otherwise the membership keeps pointing at a batch that no longer
+  // exists.
+  const batchArrayMemberIds = [];
+
   const result = await db.$transaction(async (tx) => {
     const removedAssignments = await tx.testBatch.deleteMany({
       where: {
@@ -682,14 +688,41 @@ const deleteBatch = asyncHandler(async (req, res) => {
       },
     });
 
+    const batchArrayMembers = await tx.student.findMany({
+      where: {
+        collegeId,
+        batchIds: { in: [batchId] },
+      },
+      select: { id: true, batchId: true, batchIds: true },
+    });
+
+    for (const student of batchArrayMembers) {
+      const nextBatchIds = (Array.isArray(student.batchIds) ? student.batchIds : [])
+        .filter((id) => String(id) !== String(batchId));
+      const nextBatchId = String(student.batchId || "") === String(batchId)
+        ? (nextBatchIds[0] || null)
+        : student.batchId || null;
+
+      await tx.student.update({
+        where: { id: student.id },
+        data: { batchIds: nextBatchIds, batchId: nextBatchId },
+      });
+      batchArrayMemberIds.push(student.id);
+    }
+
     await tx.batch.delete({ where: { id: batchId } });
 
     return {
       removedAssignments: removedAssignments.count,
       detachedLegacyTests: detachedLegacyTests.count,
       detachedStudents: detachedStudents.count,
+      detachedBatchArrayMembers: batchArrayMembers.length,
     };
   });
+
+  await Promise.all(
+    batchArrayMemberIds.map((studentId) => invalidatePrincipalAuthCache("student", studentId)),
+  );
 
   await createAuditLog({
     action: "ADMIN_BATCH_DELETED",

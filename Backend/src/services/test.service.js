@@ -67,23 +67,47 @@ const getAnswerBoolean = (answer = {}) => {
 const getAnswerText = (answer = {}) =>
   answer.answerText ?? answer.selectedText ?? answer.answer_text ?? answer.selected_text ?? null;
 
-const findAnswerForQuestion = (answers = [], question = {}) => {
+const getAnswerQuestionIdKeys = (answer = {}) =>
+  [
+    getAnswerQuestionId(answer),
+    answer?.question?.sourceQuestionId,
+    answer?.question?.source_question_id,
+  ]
+    .filter(Boolean)
+    .map((item) => String(item));
+
+// Index every answer once under each of its question-id aliases so scoring is
+// linear in (questions + answers) instead of a nested scan per question. The
+// first answer in list order that references an id wins, and for a question the
+// earliest answer sharing ANY of its ids is chosen — both identical to the
+// previous per-question `answers.find(...)` scan.
+const buildAnswerIndex = (answers = []) => {
+  const index = new Map();
+  (Array.isArray(answers) ? answers : []).forEach((answer, position) => {
+    for (const key of getAnswerQuestionIdKeys(answer)) {
+      if (!index.has(key)) index.set(key, { answer, position });
+    }
+  });
+  return index;
+};
+
+const findIndexedAnswerForQuestion = (index, question = {}) => {
   const questionIds = [question.id, question.sourceQuestionId, question.source_question_id]
     .filter(Boolean)
     .map((item) => String(item));
 
-  return (answers || []).find((answer) => {
-    const answerQuestionIds = [
-      getAnswerQuestionId(answer),
-      answer?.question?.sourceQuestionId,
-      answer?.question?.source_question_id,
-    ]
-      .filter(Boolean)
-      .map((item) => String(item));
-
-    return answerQuestionIds.some((answerQuestionId) => questionIds.includes(answerQuestionId));
-  }) || null;
+  let best = null;
+  for (const questionId of questionIds) {
+    const candidate = index.get(questionId);
+    if (candidate && (best === null || candidate.position < best.position)) {
+      best = candidate;
+    }
+  }
+  return best ? best.answer : null;
 };
+
+const findAnswerForQuestion = (answers = [], question = {}) =>
+  findIndexedAnswerForQuestion(buildAnswerIndex(answers), question);
 
 const isAnswerProvided = (answer) => {
   if (!answer) return false;
@@ -142,9 +166,10 @@ const scoreSubmissionData = (test = {}, answers = []) => {
   const totalQuestions = questions.length;
   const providedAnswerCount = answerList.filter(isAnswerProvided).length;
 
-  // Score each question exactly once.
+  // Score each question exactly once, against one shared answer index.
+  const answerIndex = buildAnswerIndex(answerList);
   const results = questions.map((question) => {
-    const answer = findAnswerForQuestion(answerList, question);
+    const answer = findIndexedAnswerForQuestion(answerIndex, question);
     const provided = isAnswerProvided(answer);
     const marks = Number(question?.marks || 0);
     let delta = 0;
@@ -273,7 +298,7 @@ const getCompletionTimeSpentSeconds = async (db, submission, submittedAt = new D
       }).catch(() => null)
     : null;
   const durationMins = Number(test?.durationMins || 0);
-  if (durationMins > 0) {
+  if (!sessionExpiresAtMs && durationMins > 0) {
     deadlineCandidates.push(startedAtMs + durationMins * 60 * 1000);
   }
 
@@ -344,44 +369,57 @@ const finalizeModuleState = ({ existing = {}, sections = [], scoreData = {}, sub
 const completeSubmission = async ({ submissionId, autoSubmitted = false, withSummary = false }) => {
   const m = await models.init();
   const db = m.dbClient;
-  const scoreData = await calculateSubmissionScore(submissionId);
-
-  if (!scoreData) {
-    return null;
-  }
-
   const existing = await db.submission.findUnique({ where: { id: submissionId } });
-  if (!existing) {
-    return null;
-  }
+  if (!existing) return null;
+  const respond = async (submission) => {
+    if (!withSummary) return submission;
+    const summary = submission?.status === "GRADING" ? null : await calculateSubmissionScore(submissionId);
+    return { submission, summary };
+  };
 
-  if (existing.status !== SubmissionStatus.IN_PROGRESS) {
-    return withSummary ? { submission: existing, summary: scoreData } : existing;
-  }
+  const now = new Date();
+  const recovering = existing.status === "GRADING";
+  if (recovering && now - new Date(existing.completionLockAt || 0) < GRADING_LEASE_MS) return respond(existing);
+  if (!recovering && existing.status !== SubmissionStatus.IN_PROGRESS) return respond(existing);
 
-  // Atomic completion guard to prevent duplicate submit races.
-  const submitStatus = autoSubmitted ? SubmissionStatus.AUTO_SUBMITTED : SubmissionStatus.SUBMITTED;
-  const submittedAt = new Date();
+  const submittedAt = recovering ? new Date(existing.claimedAt || existing.completionLockAt || now) : now;
+  const automatic = recovering ? existing.completedReason === "AUTO" : autoSubmitted;
+  const submitStatus = automatic ? SubmissionStatus.AUTO_SUBMITTED : SubmissionStatus.SUBMITTED;
+  const claim = await db.submission.updateMany({
+    where: {
+      id: submissionId,
+      status: existing.status,
+      ...(recovering ? { completionLockAt: existing.completionLockAt ?? null } : {}),
+    },
+    data: {
+      status: "GRADING", completionLockAt: now, claimedAt: submittedAt,
+      completedReason: automatic ? "AUTO" : "MANUAL",
+    },
+  });
+  if (!claim?.count) return respond(await db.submission.findUnique({ where: { id: submissionId } }));
+
+  // Every writer touches this submission inside its answer transaction.
+  // Once claimed, the first scoring read observes all committed answers.
+  const finalScoreData = await calculateSubmissionScore(submissionId);
+  if (!finalScoreData) throw new Error("Claimed submission unavailable");
   const timeSpentSeconds = await getCompletionTimeSpentSeconds(db, existing, submittedAt);
-
-  // For MODULE_TEST, finalize per-module scores into moduleState (preserving any
-  // per-module timing set by the runtime) and compute overall aggregates.
-  const moduleFinalization = Array.isArray(scoreData.sections)
-    ? finalizeModuleState({ existing, sections: scoreData.sections, scoreData, submittedAt })
+  const moduleFinalization = Array.isArray(finalScoreData.sections)
+    ? finalizeModuleState({ existing, sections: finalScoreData.sections, scoreData: finalScoreData, submittedAt })
     : {};
 
   const updatedCount = await db.submission.updateMany({
     where: {
       id: submissionId,
-      status: SubmissionStatus.IN_PROGRESS,
+      status: "GRADING",
+      completionLockAt: now,
     },
     data: {
-      score: scoreData.score,
-      accuracy: scoreData.accuracy,
+      score: finalScoreData.score,
+      accuracy: finalScoreData.accuracy,
       timeSpentSeconds,
       status: submitStatus,
       submittedAt,
-      completedReason: autoSubmitted ? "AUTO" : "MANUAL",
+      completedReason: automatic ? "AUTO" : "MANUAL",
       completionLockAt: submittedAt,
       ...moduleFinalization,
     },
@@ -406,10 +444,24 @@ const completeSubmission = async ({ submissionId, autoSubmitted = false, withSum
     });
   }
 
-  return withSummary ? { submission: updatedSubmission, summary: scoreData } : updatedSubmission;
+  return withSummary ? { submission: updatedSubmission, summary: finalScoreData } : updatedSubmission;
+};
+
+const GRADING_LEASE_MS = 120000;
+
+const recoverGrading = async (db) => {
+  const attempts = await db.submission.findMany({
+    where: { status: "GRADING", OR: [
+      { completionLockAt: { lte: new Date(Date.now() - GRADING_LEASE_MS) } },
+      { completionLockAt: null },
+    ] },
+    select: { id: true }, orderBy: { completionLockAt: "asc" }, take: 25,
+  });
+  for (const { id } of attempts) await completeSubmission({ submissionId: id });
 };
 
 module.exports = {
+  recoverGrading,
   calculateSubmissionScore,
   scoreSubmissionData,
   completeSubmission,

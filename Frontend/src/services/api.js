@@ -1,4 +1,4 @@
-import { getAccessToken } from "@/services/httpClient";
+import { getAccessToken, setAccessToken, performStudentTokenRefresh } from "@/services/httpClient";
 import { API_BASE_URL } from "@/services/runtimeConfig";
 
 const API_BASE = API_BASE_URL;
@@ -22,6 +22,14 @@ const resolveAdminScopedPath = (path) => {
   return normalizedPath;
 };
 
+const safeReadStorage = (key) => {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+};
+
 const safeWriteStorage = (key, value) => {
   try {
     if (value === null || value === undefined || value === "") {
@@ -38,34 +46,48 @@ const safeWriteStorage = (key, value) => {
 const createTokenStorage = (prefix) => {
   const accessKey = `${prefix}_access_token`;
   const refreshKey = `${prefix}_refresh_token`;
+  const keepLoggedInKey = `${prefix}_keep_logged_in`;
   safeWriteStorage(accessKey, null);
   safeWriteStorage(refreshKey, null);
   let accessToken = null;
+  let keepLoggedIn = safeReadStorage(keepLoggedInKey) === "true";
 
   return {
     getAccess: () => accessToken,
+    getKeepLoggedIn: () => keepLoggedIn,
     getRefresh: () => null,
-    setTokens: ({ accessToken: nextAccessToken }) => {
+    setTokens: ({ accessToken: nextAccessToken, keepLoggedIn: nextKeepLoggedIn }) => {
       accessToken = nextAccessToken || null;
+      // Token refreshes only return the new access token; preserve the
+      // session's "keep me logged in" choice unless explicitly overridden.
+      keepLoggedIn = nextKeepLoggedIn === undefined ? keepLoggedIn : Boolean(nextKeepLoggedIn);
+      safeWriteStorage(keepLoggedInKey, keepLoggedIn ? "true" : null);
       safeWriteStorage(accessKey, null);
       safeWriteStorage(refreshKey, null);
     },
     clear: () => {
       accessToken = null;
+      keepLoggedIn = false;
+      safeWriteStorage(keepLoggedInKey, null);
       safeWriteStorage(accessKey, null);
       safeWriteStorage(refreshKey, null);
     },
   };
 };
 
+// Student access tokens live in httpClient's in-memory store (never
+// localStorage). These used to be no-ops, which meant a token returned by
+// POST /auth/refresh was thrown away and every later request re-paid the
+// 401 → refresh → retry round-trip.
 export const tokenStorage = {
   getAccess: () => getAccessToken(),
   getRefresh: () => null,
   setTokens: ({ accessToken }) => {
-    void accessToken;
+    setAccessToken(accessToken);
     return null;
   },
   clear: () => {
+    setAccessToken(null);
     return null;
   },
 };
@@ -75,8 +97,7 @@ export const superAdminTokenStorage = createTokenStorage("lms_super_admin");
 
 // Admin and College-Admin reuse the same pages/API layer, differentiated only by
 // URL. Keep their access tokens in separate in-memory slots and pick the right
-// one by the active route, so signing into one portal never clobbers the other
-// (each portal also has its own path-scoped refresh cookie on the backend).
+// one by the active route, so signing into one portal never clobbers the other.
 export const getActiveAdminTokenStorage = () =>
   isCollegeAdminRuntimeRoute() ? collegeAdminTokenStorage : adminTokenStorage;
 
@@ -118,7 +139,10 @@ const toApiError = (payload, status, retryAfterHeader = null) => {
 };
 
 let refreshingPromise = null;
-let adminRefreshingPromise = null;
+// Keyed by the resolved refresh path so the /admin and /college-admin portals
+// never share a single-flight refresh (their tokens are role-bound and their
+// cookies are path-scoped).
+const adminRefreshingPromises = new Map();
 let superAdminRefreshingPromise = null;
 const inFlightGetRequests = new Map();
 
@@ -149,17 +173,13 @@ const performRequestWithDedupe = ({ path, options = {}, headers = {}, requestFac
 
 const refreshAccessToken = async () => {
   if (!refreshingPromise) {
-    refreshingPromise = fetch(`${API_BASE}/auth/refresh`, {
-      method: "POST",
-      credentials: "include",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
-    })
+    // Shares the single-flight refresh with the axios interceptor
+    // (httpClient.js) so both layers can never refresh concurrently.
+    refreshingPromise = performStudentTokenRefresh()
       .then(async (response) => {
-        if (!response.ok) throw new Error("Refresh failed");
-        const data = await response.json();
-        tokenStorage.setTokens({ accessToken: data.accessToken });
-        return data.accessToken;
+        if (!response?.data) throw new Error("Refresh failed");
+        tokenStorage.setTokens({ accessToken: response.data.accessToken });
+        return response.data.accessToken;
       })
       .finally(() => {
         refreshingPromise = null;
@@ -169,34 +189,54 @@ const refreshAccessToken = async () => {
   return refreshingPromise;
 };
 
+const refreshWithCookie = async (url, options) => {
+  const request = () => fetch(url, { ...options, signal: AbortSignal.timeout(15000) });
+  let response = await request();
+  if (response.status === 409) {
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    response = await request();
+  }
+  if (!response.ok) throw toApiError(await response.json().catch(() => ({})), response.status);
+  return response;
+};
+
 const refreshAdminAccessToken = async () => {
-  if (!adminRefreshingPromise) {
-    const refreshPath = resolveAdminScopedPath("/admin/auth/refresh");
-    adminRefreshingPromise = fetch(`${API_BASE}${refreshPath}`, {
-      method: "POST",
-      credentials: "include",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
-    })
-      .then(async (response) => {
-        if (!response.ok) throw new Error("Refresh failed");
-        const data = await response.json();
-        getActiveAdminTokenStorage().setTokens({
-          accessToken: data.accessToken,
-        });
-        return data.accessToken;
-      })
-      .finally(() => {
-        adminRefreshingPromise = null;
-      });
+  const refreshPath = resolveAdminScopedPath("/admin/auth/refresh");
+  // Capture the portal's storage at initiation time: the refreshed token must
+  // be written back to the portal that requested it, not whichever portal
+  // happens to be mounted when the network round-trip resolves.
+  const tokenStorageForRefresh = getActiveAdminTokenStorage();
+
+  const inFlight = adminRefreshingPromises.get(refreshPath);
+  if (inFlight) {
+    return inFlight;
   }
 
-  return adminRefreshingPromise;
+  const promise = refreshWithCookie(`${API_BASE}${refreshPath}`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  })
+    .then(async (response) => {
+      if (!response.ok) throw new Error("Refresh failed");
+      const data = await response.json();
+      tokenStorageForRefresh.setTokens({
+        accessToken: data.accessToken,
+      });
+      return data.accessToken;
+    })
+    .finally(() => {
+      adminRefreshingPromises.delete(refreshPath);
+    });
+
+  adminRefreshingPromises.set(refreshPath, promise);
+  return promise;
 };
 
 const refreshSuperAdminAccessToken = async () => {
   if (!superAdminRefreshingPromise) {
-    superAdminRefreshingPromise = fetch(`${API_BASE}/super-admin/auth/refresh`, {
+    superAdminRefreshingPromise = refreshWithCookie(`${API_BASE}/super-admin/auth/refresh`, {
       method: "POST",
       credentials: "include",
       headers: { "Content-Type": "application/json" },
@@ -205,9 +245,7 @@ const refreshSuperAdminAccessToken = async () => {
       .then(async (response) => {
         if (!response.ok) throw new Error("Refresh failed");
         const data = await response.json();
-        superAdminTokenStorage.setTokens({
-          accessToken: data.accessToken,
-        });
+        superAdminTokenStorage.setTokens(data);
         return data.accessToken;
       })
       .finally(() => {
@@ -251,8 +289,12 @@ export const apiRequest = async (path, options = {}) => {
       const newAccessToken = await refreshAccessToken();
       headers.Authorization = `Bearer ${newAccessToken}`;
       response = await makeRequest();
-    } catch {
+    } catch (error) {
+      if (![400, 401, 403].includes(error?.response?.status ?? error?.status)) throw error;
       tokenStorage.clear();
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("lms:session-expired", { detail: { scope: "student" } }));
+      }
       throw new Error("Session expired. Please login again.");
     }
   }
@@ -300,8 +342,12 @@ export const adminApiRequest = async (path, options = {}) => {
       const newAccessToken = await refreshAdminAccessToken();
       headers.Authorization = `Bearer ${newAccessToken}`;
       response = await makeRequest();
-    } catch {
+    } catch (error) {
+      if (![400, 401, 403].includes(error?.response?.status ?? error?.status)) throw error;
       getActiveAdminTokenStorage().clear();
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("lms:session-expired", { detail: { scope: "admin" } }));
+      }
       throw new Error("Session expired. Please login again.");
     }
   }
@@ -340,8 +386,12 @@ export const adminApiTextRequest = async (path, options = {}) => {
       const newAccessToken = await refreshAdminAccessToken();
       headers.Authorization = `Bearer ${newAccessToken}`;
       response = await makeRequest();
-    } catch {
+    } catch (error) {
+      if (![400, 401, 403].includes(error?.response?.status ?? error?.status)) throw error;
       getActiveAdminTokenStorage().clear();
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("lms:session-expired", { detail: { scope: "admin" } }));
+      }
       throw new Error("Session expired. Please login again.");
     }
   }
@@ -386,8 +436,12 @@ export const adminApiBlobRequest = async (path, options = {}) => {
       const newAccessToken = await refreshAdminAccessToken();
       headers.Authorization = `Bearer ${newAccessToken}`;
       response = await makeRequest();
-    } catch {
+    } catch (error) {
+      if (![400, 401, 403].includes(error?.response?.status ?? error?.status)) throw error;
       getActiveAdminTokenStorage().clear();
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("lms:session-expired", { detail: { scope: "admin" } }));
+      }
       throw new Error("Session expired. Please login again.");
     }
   }
@@ -453,8 +507,12 @@ export const apiBlobOrJsonRequest = async (path, options = {}) => {
       const newAccessToken = await refreshAccessToken();
       headers.Authorization = `Bearer ${newAccessToken}`;
       response = await makeRequest();
-    } catch {
+    } catch (error) {
+      if (![400, 401, 403].includes(error?.response?.status ?? error?.status)) throw error;
       tokenStorage.clear();
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("lms:session-expired", { detail: { scope: "student" } }));
+      }
       throw new Error("Session expired. Please login again.");
     }
   }
@@ -487,8 +545,12 @@ export const adminApiBlobOrJsonRequest = async (path, options = {}) => {
       const newAccessToken = await refreshAdminAccessToken();
       headers.Authorization = `Bearer ${newAccessToken}`;
       response = await makeRequest();
-    } catch {
+    } catch (error) {
+      if (![400, 401, 403].includes(error?.response?.status ?? error?.status)) throw error;
       getActiveAdminTokenStorage().clear();
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("lms:session-expired", { detail: { scope: "admin" } }));
+      }
       throw new Error("Session expired. Please login again.");
     }
   }
@@ -533,8 +595,12 @@ export const superAdminApiRequest = async (path, options = {}) => {
       const newAccessToken = await refreshSuperAdminAccessToken();
       headers.Authorization = `Bearer ${newAccessToken}`;
       response = await makeRequest();
-    } catch {
+    } catch (error) {
+      if (![400, 401, 403].includes(error?.response?.status ?? error?.status)) throw error;
       superAdminTokenStorage.clear();
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("lms:session-expired", { detail: { scope: "super-admin" } }));
+      }
       throw new Error("Session expired. Please login again.");
     }
   }
@@ -572,8 +638,12 @@ export const superAdminApiBlobRequest = async (path, options = {}) => {
       const newAccessToken = await refreshSuperAdminAccessToken();
       headers.Authorization = `Bearer ${newAccessToken}`;
       response = await makeRequest();
-    } catch {
+    } catch (error) {
+      if (![400, 401, 403].includes(error?.response?.status ?? error?.status)) throw error;
       superAdminTokenStorage.clear();
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("lms:session-expired", { detail: { scope: "super-admin" } }));
+      }
       throw new Error("Session expired. Please login again.");
     }
   }
@@ -612,8 +682,12 @@ export const superAdminApiBlobOrJsonRequest = async (path, options = {}) => {
       const newAccessToken = await refreshSuperAdminAccessToken();
       headers.Authorization = `Bearer ${newAccessToken}`;
       response = await makeRequest();
-    } catch {
+    } catch (error) {
+      if (![400, 401, 403].includes(error?.response?.status ?? error?.status)) throw error;
       superAdminTokenStorage.clear();
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("lms:session-expired", { detail: { scope: "super-admin" } }));
+      }
       throw new Error("Session expired. Please login again.");
     }
   }
@@ -693,6 +767,7 @@ export const adminApi = {
     }),
   getDashboard: () => adminApiRequest("/admin/dashboard/summary"),
   getTests: (params = "") => adminApiRequest(`/admin/tests${params}`),
+  previewTestAudience: (body) => adminApiRequest("/admin/tests/audience-preview", { method: "POST", body: JSON.stringify(body) }),
   getTestById: (testId) => adminApiRequest(`/admin/tests/${testId}`),
   getTestShareLink: (testId) => adminApiRequest(`/admin/tests/${testId}/share-link`),
   createTest: (body) => adminApiRequest("/admin/tests", { method: "POST", body: JSON.stringify(body) }),
@@ -880,6 +955,7 @@ export const superAdminApi = {
   updateStudent: (studentId, body) => superAdminApiRequest(`/super-admin/students/${studentId}`, { method: "PATCH", body: JSON.stringify(body) }),
   deleteStudent: (studentId, body) => superAdminApiRequest(`/super-admin/students/${studentId}`, { method: "DELETE", body: JSON.stringify(body || {}) }),
   getTests: (params = "") => superAdminApiRequest(`/super-admin/tests${params}`),
+  previewTestAudience: (body) => superAdminApiRequest("/super-admin/tests/audience-preview", { method: "POST", body: JSON.stringify(body) }),
   getTestById: (testId) => superAdminApiRequest(`/super-admin/tests/${testId}`),
   getTestShareLink: (testId) => superAdminApiRequest(`/super-admin/tests/${testId}/share-link`),
   createGlobalTest: (body) => superAdminApiRequest("/super-admin/tests/global", { method: "POST", body: JSON.stringify(body) }),
@@ -925,6 +1001,9 @@ export const superAdminApi = {
   getPassoutJob: (jobId, params = "") => superAdminApiRequest(`/super-admin/passout/jobs/${jobId}${params}`),
   getPassoutHistory: (params = "") => superAdminApiRequest(`/super-admin/passout/history${params}`),
   retryPassoutJob: (jobId, params = "") => superAdminApiRequest(`/super-admin/passout/jobs/${jobId}/retry${params}`, { method: "POST", body: JSON.stringify({}) }),
+  reversePassout: (body) => superAdminApiRequest("/super-admin/passout/reverse", { method: "POST", body: JSON.stringify(body) }),
+  getPassoutRecordYears: (params = "") => superAdminApiRequest(`/super-admin/passout/records/years${params}`),
+  getPassoutRecords: (params = "") => superAdminApiRequest(`/super-admin/passout/records${params}`),
   getArchivedStudents: (params = "") => superAdminApiRequest(`/super-admin/passout/archives/students${params}`),
   getArchivedBatches: (params = "") => superAdminApiRequest(`/super-admin/passout/archives/batches${params}`),
 

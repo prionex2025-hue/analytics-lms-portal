@@ -366,6 +366,7 @@ const updateAdmin = asyncHandler(async (req, res) => {
 
   if (data.isActive === false) {
     await bumpPrincipalTokenVersion(m.dbClient, "admin", existing.id);
+    await revokeAdminRefreshTokens(db, existing.id);
   } else {
     await invalidatePrincipalAuthCache("admin", existing.id);
   }

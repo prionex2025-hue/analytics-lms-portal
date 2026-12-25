@@ -330,7 +330,7 @@ export default function StudentsPage() {
       setBanner({
         type: "success",
         title: "Student created",
-        message: "Student account created with generated credentials.",
+        message: "Ask the student to use Forgot Password to set a password by email.",
       });
       toast.success("Student account created");
       loadStudents(page);
@@ -392,7 +392,7 @@ export default function StudentsPage() {
   const resetPasswordMutation = useMutation({
     mutationFn: (studentId) => superAdminApi.resetStudentPassword(studentId),
     onSuccess: () => {
-      toast.success("Student password reset to the default rule.");
+      toast.success("Ask the student to use Forgot Password to set a password by email.");
       setBanner({
         type: "success",
         title: "Password reset",
@@ -906,7 +906,7 @@ export default function StudentsPage() {
               </div>
 
               <Callout tone="info" icon={KeyRound}>
-                Student ID uses the entered enroll number exactly. Password rule: first 3 letters of full name (first letter capitalized) + @ + last 3 digits of enroll number.
+                Student ID uses the entered enroll number exactly. Students set their password via Forgot Password on the sign-in page.
               </Callout>
 
               <Button
@@ -928,7 +928,7 @@ export default function StudentsPage() {
               </Button>
             </form>
 
-            <CredentialPanel className="mt-5" title="Student created — share these credentials securely" credentials={createdCredentials} />
+            <CredentialPanel className="mt-5" title="Student created — email setup required" credentials={createdCredentials} />
           </SectionCard>
         </TabsContent>
 
@@ -1165,7 +1165,7 @@ export default function StudentsPage() {
         open={Boolean(pendingResetStudent)}
         onOpenChange={(open) => !open && setPendingResetStudent(null)}
         title="Reset Student Password"
-        description={`Generate a new temporary password for ${pendingResetStudent?.fullName || "this student"}? The old password will stop working after refresh tokens are revoked.`}
+        description={`Require email password setup for ${pendingResetStudent?.fullName || "this student"}? The old password will stop working after refresh tokens are revoked.`}
         expectedText={`RESET ${pendingResetStudent?.studentId || pendingResetStudent?.id || ""}`}
         inputLabel="Type the exact phrase to confirm"
         confirmLabel="Reset Password"

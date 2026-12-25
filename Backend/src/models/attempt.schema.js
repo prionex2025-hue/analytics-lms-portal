@@ -41,6 +41,9 @@ const AttemptSchema = new mongoose.Schema(
     lastHeartbeat: { type: Date, default: Date.now, index: true },
     completionLockAt: { type: Date, default: null },
     completedReason: { type: String, default: null },
+    collegeId: { type: String, default: null, index: true },
+    enrollmentId: { type: String, default: null },
+    academicSnapshot: { type: mongoose.Schema.Types.Mixed, default: null },
   },
   {
     timestamps: true,

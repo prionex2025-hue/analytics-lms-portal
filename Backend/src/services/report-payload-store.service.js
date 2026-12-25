@@ -11,13 +11,51 @@ const getBucket = () => {
   return new mongoose.mongo.GridFSBucket(database, { bucketName: BUCKET_NAME });
 };
 
-const streamToBuffer = (stream) =>
-  new Promise((resolve, reject) => {
-    const chunks = [];
-    stream.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
-    stream.on("error", reject);
-    stream.on("end", () => resolve(Buffer.concat(chunks)));
-  });
+const { pipeline } = require("node:stream/promises");
+const { MAX_BYTES } = require("./report-limits");
+const { ApiError } = require("../utils/http");
+
+const checkSize = (bytes) => {
+  if (bytes > MAX_BYTES) throw new ApiError(413, "Report exceeds payload limit", null, "REPORT_TOO_LARGE");
+};
+
+// Serialize large arrays one element at a time. Preserve the existing JSON
+// GridFS format so earlier releases can still read new exports.
+async function* encodeReport(payload) {
+  let bytes = 0;
+  let batch = "";
+  function* parts(value) {
+    if (Array.isArray(value)) {
+      yield "[";
+      for (let i = 0; i < value.length; i++) {
+        if (i) yield ",";
+        yield* parts(value[i]);
+      }
+      yield "]";
+    } else if (value && Object.getPrototypeOf(value) === Object.prototype && !value.toJSON) {
+      yield "{";
+      let comma = false;
+      for (const [key, item] of Object.entries(value)) {
+        if (item === undefined || typeof item === "function") continue;
+        if (comma) yield ",";
+        comma = true;
+        yield JSON.stringify(key) + ":";
+        yield* parts(item);
+      }
+      yield "}";
+    } else yield JSON.stringify(value) ?? "null";
+  }
+  for (const part of parts(payload)) {
+    bytes += Buffer.byteLength(part);
+    checkSize(bytes);
+    batch += part;
+    if (batch.length >= 32768) {
+      yield batch;
+      batch = "";
+    }
+  }
+  if (batch) yield batch;
+}
 
 const deleteExistingPayloads = async ({ scope, jobId }) => {
   const bucket = getBucket();
@@ -49,11 +87,12 @@ const saveReportPayload = async ({ scope, jobId, payload }) => {
     },
   });
 
-  await new Promise((resolve, reject) => {
-    uploadStream.on("error", reject);
-    uploadStream.on("finish", resolve);
-    uploadStream.end(Buffer.from(JSON.stringify(payload || {}), "utf8"));
-  });
+  try {
+    await pipeline(encodeReport(payload ?? {}), uploadStream);
+  } catch (error) {
+    await uploadStream.abort().catch(() => {});
+    throw error;
+  }
 
   return {
     bucket: BUCKET_NAME,
@@ -70,11 +109,20 @@ const readReportPayload = async (ref) => {
   }
 
   const bucket = getBucket();
-  const buffer = await streamToBuffer(bucket.openDownloadStream(new mongoose.Types.ObjectId(ref.fileId)));
-  return JSON.parse(buffer.toString("utf8") || "{}");
+  const stream = bucket.openDownloadStream(new mongoose.Types.ObjectId(ref.fileId));
+  stream.setEncoding("utf8");
+  let text = "";
+  let bytes = 0;
+  for await (const chunk of stream) {
+    bytes += Buffer.byteLength(chunk);
+    checkSize(bytes);
+    text += chunk;
+  }
+  return JSON.parse(text || "{}");
 };
 
 module.exports = {
+  encodeReport,
   saveReportPayload,
   readReportPayload,
 };

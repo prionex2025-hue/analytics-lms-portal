@@ -1,3 +1,4 @@
+const { reportEnd } = require("../../services/report-limits");
 const models = require("../../models");
 const { ApiError, asyncHandler } = require("../../utils/http");
 const { getSubmissionScorePercent, getTestTotalMarks } = require("../../utils/score");
@@ -18,6 +19,8 @@ const {
   buildTestResultRows,
   buildConsolidatedStudentRows,
   parseExportTestIds,
+  EXPORT_TRUNCATION_NOTICE,
+  appendTruncationNotice,
 } = require("../../services/report-export-datasets.service");
 const { buildSuperReportTestsPayload } = require("./reports.controller");
 const { attachStudentGroups, countViolationsBySubmission, sumQuestionMarksByTest, uniqueIds } = require("../../services/report-lookup.service");
@@ -55,7 +58,6 @@ const toValidDate = (value) => {
   return Number.isFinite(date.getTime()) ? date : null;
 };
 
-const getStudentNumber = (student = {}) => student.enrollNumber || student.enrollmentNumber || student.studentId || "-";
 const resolveSubmissionStudentId = (submission = {}) => String(submission.userId || submission.user?.id || "");
 const getScorePercent = getSubmissionScorePercent;
 
@@ -139,7 +141,7 @@ const loadSuperTestAttemptData = async ({ db, collegeId, testId, filters = {} })
             ? {
                 submittedAt: {
                   ...(filters.dateFrom ? { gte: new Date(filters.dateFrom) } : {}),
-                  ...(filters.dateTo ? { lte: new Date(filters.dateTo) } : {}),
+                  ...(filters.dateTo ? { lte: reportEnd(filters.dateTo) } : {}),
                 },
               }
             : {}),
@@ -178,7 +180,7 @@ const loadSuperScopedAttempts = async ({ db, collegeId, filters, onlyTestIds = n
     collegeId,
     departmentId: filters.departmentId,
     batchId: filters.batchId,
-    testSelect: { id: true, title: true, subject: true, totalMarks: true, startsAt: true, endsAt: true },
+    testSelect: { id: true, title: true, subject: true, totalMarks: true, startsAt: true, endsAt: true, evaluationRule: true },
   });
 
   if (Array.isArray(onlyTestIds) && onlyTestIds.length > 0) {
@@ -228,7 +230,7 @@ const loadSuperScopedAttempts = async ({ db, collegeId, filters, onlyTestIds = n
             ? {
                 submittedAt: {
                   ...(filters.dateFrom ? { gte: new Date(filters.dateFrom) } : {}),
-                  ...(filters.dateTo ? { lte: new Date(filters.dateTo) } : {}),
+                  ...(filters.dateTo ? { lte: reportEnd(filters.dateTo) } : {}),
                 },
               }
             : {}),
@@ -269,7 +271,7 @@ const loadSuperScopedAttempts = async ({ db, collegeId, filters, onlyTestIds = n
 
 const resolveSuperFilters = (query = {}, req = {}) => {
   const validDateFrom = toValidDate(query.dateFrom);
-  const validDateTo = toValidDate(query.dateTo);
+  const validDateTo = reportEnd(query.dateTo);
   return {
     departmentId: normalizeId(query.departmentId) || undefined,
     batchId: normalizeId(query.batchId) || undefined,
@@ -405,29 +407,9 @@ const getSuperReportAtRisk = asyncHandler(async (req, res) => {
     return res.status(200).json({ students: [], summary: { assessed: 0, atRisk: 0, critical: 0, high: 0, moderate: 0 } });
   }
 
-  const { scope, students, attempts } = data;
-  const assignedTests = scope.testIds.length;
-
-  const attemptsByStudent = new Map();
-  for (const attempt of attempts) {
-    const key = String(attempt.userId);
-    if (!attemptsByStudent.has(key)) attemptsByStudent.set(key, []);
-    attemptsByStudent.get(key).push(attempt);
-  }
-
-  const payload = students.map((student) => {
-    const studentAttempts = attemptsByStudent.get(String(student.id)) || [];
-    return {
-      id: student.id,
-      name: student.fullName || "Student",
-      rollNo: getStudentNumber(student),
-      department: student.department?.name || "-",
-      batch: student.batch?.name || "-",
-      assignedTests,
-      violations: studentAttempts.reduce((sum, attempt) => sum + attempt.violations, 0),
-      attempts: studentAttempts.map((attempt) => ({ scorePercent: attempt.scorePercent, date: attempt.date })),
-    };
-  });
+  // buildAtRiskStudentInput attaches each attempt's testId + evaluationRule so
+  // computeAtRisk averages official attempts only (same helper the export uses).
+  const payload = buildAtRiskStudentInput(data);
 
   res.status(200).json({ ...computeAtRisk({ students: payload }), truncated: Boolean(data.truncated) });
 });
@@ -446,9 +428,11 @@ const buildSuperExportDataset = async (req, format = "csv") => {
   const { dataset, config } = resolveExportDatasetConfig(req.query.dataset);
   const filters = resolveSuperFilters(req.query || {}, req);
   let rows = [];
+  let truncated = false;
 
   if (dataset === "at-risk") {
     const data = await loadSuperScopedAttempts({ db, collegeId, filters });
+    truncated = Boolean(data.truncated);
     if (data.ok) {
       rows = computeAtRisk({ students: buildAtRiskStudentInput(data) }).students;
     }
@@ -459,9 +443,11 @@ const buildSuperExportDataset = async (req, format = "csv") => {
     }
     const result = await computeSuperItemAnalysis({ db, collegeId, testId, filters });
     rows = result.ok ? result.items : [];
+    truncated = Boolean(result.truncated);
   } else if (dataset === "results") {
     const testIds = parseExportTestIds(req.query.testIds);
     const data = await loadSuperScopedAttempts({ db, collegeId, filters, onlyTestIds: testIds });
+    truncated = Boolean(data.truncated);
     if (data.ok && data.scope?.testIds?.length > 1 && format !== "xlsx") {
       // A multi-test selection is a consolidated report: Excel only. A CSV of
       // one row per student per test stops being readable at this width.
@@ -483,6 +469,7 @@ const buildSuperExportDataset = async (req, format = "csv") => {
       return {
         config,
         rows: [],
+        truncated: Boolean(data.truncated),
         consolidated: {
           titleReportLine: scopeLabel ? `${scopeLabel} - Consolidated Test Report` : "Consolidated Test Report",
           students: buildConsolidatedStudentRows(data),
@@ -498,33 +485,39 @@ const buildSuperExportDataset = async (req, format = "csv") => {
   } else if (dataset === "tests") {
     const payload = await buildSuperReportTestsPayload({ ...req, query: { ...req.query, page: 1 } }, { all: true });
     rows = Array.isArray(payload?.data) ? payload.data : [];
+    truncated = Boolean(payload?.truncated);
   }
 
-  return { config, rows };
+  return { config, rows, truncated };
 };
 
 const exportSuperReportCsv = asyncHandler(async (req, res) => {
-  const { config, rows } = await buildSuperExportDataset(req, "csv");
-  const csv = toCsv(config.columns, rows);
+  const { config, rows, truncated } = await buildSuperExportDataset(req, "csv");
+  const csv = toCsv(config.columns, appendTruncationNotice(config, rows, truncated));
   res.setHeader("Content-Type", "text/csv; charset=utf-8");
   res.setHeader("Content-Disposition", `attachment; filename="${buildFileName(config.prefix)}"`);
   res.status(200).send(csv);
 });
 
 const exportSuperReportXlsx = asyncHandler(async (req, res) => {
-  const { config, rows, consolidated } = await buildSuperExportDataset(req, "xlsx");
+  const { config, rows, consolidated, truncated } = await buildSuperExportDataset(req, "xlsx");
   if (consolidated) {
     const buffer = await buildConsolidatedResultsXlsx({
       titleReportLine: consolidated.titleReportLine || "Consolidated Test Report",
       tests: consolidated.tests,
       students: consolidated.students,
+      notice: truncated ? EXPORT_TRUNCATION_NOTICE : null,
     });
     res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
     res.setHeader("Content-Disposition", `attachment; filename="${buildConsolidatedFileName("consolidated-test-results")}"`);
     res.status(200).send(Buffer.from(buffer));
     return;
   }
-  const buffer = await buildXlsxBuffer({ sheetName: config.prefix, columns: config.columns, rows });
+  const buffer = await buildXlsxBuffer({
+    sheetName: config.prefix,
+    columns: config.columns,
+    rows: appendTruncationNotice(config, rows, truncated),
+  });
   res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
   res.setHeader("Content-Disposition", `attachment; filename="${buildXlsxFileName(config.prefix)}"`);
   res.status(200).send(Buffer.from(buffer));

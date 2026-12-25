@@ -7,7 +7,7 @@ SuperAdmin credentials are no longer read from environment variables. Every Supe
 From `Backend/`:
 
 ```bash
-npm run create -- --name="Analytics CEO" --email="admin@prionex.dev" --password="Prionex@2025!"
+npm run create -- --name="<SuperAdmin Name>" --email="<superadmin@yourdomain.com>" --password="<generate-a-random-password>"
 ```
 
 The script enforces:

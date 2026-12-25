@@ -117,6 +117,55 @@ describe("Student results and reports pages", () => {
     expect(screen.queryByText("Not answered")).not.toBeInTheDocument();
   });
 
+  it("does not display fabricated 0% topic or accuracy when review is locked", async () => {
+    studentApi.getAttemptResult.mockResolvedValue({
+      score: 2,
+      total_marks: 2,
+      percentage: 100,
+      time_taken: 60,
+      review_mode: "show_score_only",
+      is_test_completed: true,
+      can_review_answers: false,
+      question_breakdown: [
+        {
+          question_id: "q-1",
+          prompt: "Question 1",
+          topic: "Algebra",
+          student_answer: "4",
+          correct_answer: null,
+          marks: null,
+          total_marks: 1,
+          is_correct: null,
+        },
+        {
+          question_id: "q-2",
+          prompt: "Question 2",
+          topic: "Algebra",
+          student_answer: "9",
+          correct_answer: null,
+          marks: null,
+          total_marks: 1,
+          is_correct: null,
+        },
+      ],
+    });
+
+    renderWithQueryRouter(
+      <Routes>
+        <Route path="/results/:attemptId" element={<ResultsPage />} />
+      </Routes>,
+      "/results/attempt-1"
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Topic performance")).toBeInTheDocument();
+    });
+
+    expect(screen.getAllByText("Hidden").length).toBeGreaterThan(0);
+    expect(screen.queryByText("0/2 correct")).not.toBeInTheDocument();
+    expect(screen.queryByText("0% score")).not.toBeInTheDocument();
+  });
+
   it("renders the reports page without crashing during query updates", async () => {
     studentApi.getReports.mockImplementation(async (filters = {}) => {
       if (filters?.view === "by_test") {

@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 
 export function ParagraphQuestion({ answer, onChange, disabled, wordLimit = 250 }) {
   const words = useMemo(() => {
@@ -7,15 +7,42 @@ export function ParagraphQuestion({ answer, onChange, disabled, wordLimit = 250 
     return clean ? clean.split(/\s+/).length : 0;
   }, [answer?.answer_text]);
 
-  const handleChange = (value) => {
-    const parts = value.trim().split(/\s+/).filter(Boolean);
-    const capped = parts.slice(0, wordLimit).join(" ");
+  const acceptedTextRef = useRef(answer?.answer_text || "");
+  const limitReachedRef = useRef(false);
 
+  useEffect(() => {
+    if ((answer?.answer_text || "") !== acceptedTextRef.current) {
+      acceptedTextRef.current = answer?.answer_text || "";
+      limitReachedRef.current = false;
+    }
+  }, [answer?.answer_text]);
+
+  const handleChange = (value) => {
+    const matches = [...value.matchAll(/\S+/g)];
+    const previous = acceptedTextRef.current;
+
+    if (limitReachedRef.current) {
+      // At the limit, allow deletions and in-place edits, but block typing
+      // extra characters onto the final word (which would otherwise keep
+      // growing the last word without increasing the word count).
+      if (value.length > previous.length || matches.length > wordLimit) {
+        return;
+      }
+      limitReachedRef.current = false;
+    } else if (matches.length > wordLimit) {
+      // Crossing the limit in one edit (e.g. a large paste): keep only the
+      // first wordLimit words while preserving their original spacing.
+      const lastAllowed = matches[wordLimit - 1];
+      value = value.slice(0, lastAllowed.index + lastAllowed[0].length);
+      limitReachedRef.current = true;
+    }
+
+    acceptedTextRef.current = value;
     onChange({
       selected_option: null,
       selected_options: [],
       answer_boolean: null,
-      answer_text: capped,
+      answer_text: value,
     });
   };
 

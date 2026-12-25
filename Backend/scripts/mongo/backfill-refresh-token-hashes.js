@@ -19,7 +19,7 @@ const migrateCollection = async (database, collectionName) => {
 
   for await (const record of cursor) {
     await collection.updateOne(
-      { _id: record._id },
+      { _id: record._id, token: record.token },
       {
         $set: {
           tokenHash: hashToken(record.token),

@@ -1,3 +1,4 @@
+const { reportSubmissions, reportEnd, boundedRows, isScored } = require("./report-limits");
 const { PASS_THRESHOLD_PERCENT } = require("../utils/stats");
 const PLACEMENT_READY_PERCENT = 60;
 const { clampPercent } = require("../utils/score");
@@ -10,6 +11,7 @@ const { computeItemAnalysis } = require("./item-analysis.service");
 const { isQuestionCorrect } = require("./test.service");
 const { aggregateModulePerformance } = require("./report-analytics-aggregation.service");
 const { averageOf, participationRateOf, passRateOf, shareAtOrAboveOf } = require("./report-metrics.service");
+const { dedupeByEvaluationRule } = require("./attempt-evaluation.service");
 
 // Above this many attempts we skip per-question item analysis in the report to
 // avoid loading an unbounded number of answer rows in the worker.
@@ -86,7 +88,7 @@ const buildSubmissionDateFilter = (filters = {}) => {
     range.gte = new Date(filters.dateFrom);
   }
   if (filters.dateTo) {
-    range.lte = new Date(filters.dateTo);
+    range.lte = reportEnd(filters.dateTo);
   }
   return Object.keys(range).length > 0 ? range : null;
 };
@@ -148,6 +150,9 @@ const REPORT_SUBMISSION_INCLUDE = {
       subject: true,
       totalMarks: true,
       assessmentFormat: true,
+      // Needed so aggregateInstitutionReport picks the official attempt with
+      // the test's configured rule (BEST_ATTEMPT / LAST_ATTEMPT).
+      evaluationRule: true,
       modules: true,
       questions: {
         select: {
@@ -163,7 +168,7 @@ const REPORT_SUBMISSION_INCLUDE = {
     },
   },
   answers: true,
-  violations: { select: { type: true } },
+  violations: { select: { type: true, count: true } },
 };
 
 const REPORT_INCOMPLETE_INCLUDE = {
@@ -255,7 +260,9 @@ const buildQuestionAnalytics = async ({ db, test, submissions }) => {
 
   const questionById = new Map(questions.map((question) => [String(question.id), question]));
   const submissionIds = submissions.map((submission) => String(submission.id));
-  const answerRows = await db.answer.findMany({
+  const answerRows = submissions.every((row) => Array.isArray(row.answers))
+    ? submissions.flatMap((row) => row.answers.map((answer) => ({ ...answer, submissionId: row.id })))
+    : await db.answer.findMany({
     where: { submissionId: { in: submissionIds } },
     select: {
       submissionId: true, questionId: true, selectedOption: true, selectedOptions: true,
@@ -312,6 +319,8 @@ const buildQuestionAnalytics = async ({ db, test, submissions }) => {
  * report builders so both PDFs contain identical analytics. Does no I/O.
  */
 const aggregateInstitutionReport = ({ meta, students = [], submissions = [], incompleteSubmissions = [], departmentNameById = new Map(), questionAnalytics = null }) => {
+  const pending = submissions.filter((row) => !isScored(row.score));
+  submissions = submissions.filter((row) => isScored(row.score));
   const totalStudents = students.length;
   const studentById = new Map(students.map((student) => [String(student.id), student]));
   const fallbackDeptName = meta?.departmentName || "-";
@@ -320,6 +329,26 @@ const aggregateInstitutionReport = ({ meta, students = [], submissions = [], inc
   const subjectStudentBest = new Map();
   const subjectStats = new Map();
   let cheatingCases = 0;
+
+  // First collapse each (student, test) partition to the official attempt the
+  // test's evaluationRule selects (BEST_ATTEMPT / LAST_ATTEMPT) via the shared
+  // helper, then keep the existing "best test result" choice across tests. The
+  // old unconditional `scorePercent > current.scorePercent` made the PDF a
+  // BEST_ATTEMPT report even when the admin configured LAST_ATTEMPT.
+  const officialByStudentTest = new Map(
+    dedupeByEvaluationRule(
+      submissions.map((submission) => ({
+        ref: submission,
+        userId: submission.user?.id || submission.userId,
+        testId: submission.testId,
+        score: Number(submission.score),
+        submittedAt: submission.submittedAt || submission.updatedAt,
+        attemptNumber: submission.attemptNumber,
+        evaluationRule: submission.test?.evaluationRule,
+      })),
+      (row) => row.evaluationRule
+    ).map((row) => [`${String(row.userId)}::${String(row.testId)}`, row.ref])
+  );
 
   submissions.forEach((submission) => {
     const sid = submission.user?.id || submission.userId;
@@ -336,10 +365,11 @@ const aggregateInstitutionReport = ({ meta, students = [], submissions = [], inc
 
     const questions = Array.isArray(submission.test?.questions) ? submission.test.questions : [];
     const answers = Array.isArray(submission.answers) ? submission.answers : [];
+    const answerMap = new Map(answers.map((answer) => [String(answer.questionId), answer]));
     let correctCount = 0;
     let wrongCount = 0;
     questions.forEach((question) => {
-      const answer = answers.find((item) => String(item.questionId) === String(question.id));
+      const answer = answerMap.get(String(question.id));
       if (isQuestionCorrect(question, answer)) correctCount += 1;
       else if (answer) wrongCount += 1;
     });
@@ -381,7 +411,10 @@ const aggregateInstitutionReport = ({ meta, students = [], submissions = [], inc
     };
 
     const current = studentBest.get(studentKey);
-    if (!current || scorePercent > current.scorePercent) {
+    const official = officialByStudentTest.get(`${studentKey}::${String(submission.testId)}`);
+    // Only the official attempt of a (student, test) may become the student's
+    // representative row; across tests the higher scoringPercent still wins.
+    if ((official == null || official === submission) && (!current || scorePercent > current.scorePercent)) {
       studentBest.set(studentKey, record);
     }
 
@@ -398,8 +431,12 @@ const aggregateInstitutionReport = ({ meta, students = [], submissions = [], inc
   });
 
   const bestRows = Array.from(studentBest.values());
-  const studentsAppeared = bestRows.length;
-  const studentsNotAttended = Math.max(totalStudents - studentsAppeared, 0);
+  const attemptedIds = new Set(bestRows.map((row) => row.studentId));
+  const pendingIds = new Set(pending.map((row) => String(row.user?.id || row.userId)).filter((id) => !attemptedIds.has(id)));
+  const studentsAppeared = bestRows.length + pendingIds.size;
+  const activeIds = new Set(incompleteSubmissions.map((row) => String(row.user?.id || row.userId)));
+  const absent = (id) => !attemptedIds.has(id) && !pendingIds.has(id) && !activeIds.has(id);
+  const studentsNotAttended = students.filter((row) => absent(String(row.id))).length;
   const scores = bestRows.map((row) => row.scorePercent);
   const times = bestRows.map((row) => row.timeMin).filter((value) => value > 0);
   // Score-based metrics are null when nobody produced a score: a department or
@@ -412,12 +449,11 @@ const aggregateInstitutionReport = ({ meta, students = [], submissions = [], inc
 
   const passedCount = bestRows.filter((row) => row.scorePercent >= PASS_THRESHOLD_PERCENT).length;
   const failedCount = bestRows.filter((row) => row.scorePercent < PASS_THRESHOLD_PERCENT).length;
-  const passPercentage = studentsAppeared > 0 ? round1((passedCount / studentsAppeared) * 100) : null;
+  const passPercentage = bestRows.length > 0 ? round1((passedCount / bestRows.length) * 100) : null;
   const placementReadyCount = bestRows.filter((row) => row.scorePercent >= PLACEMENT_READY_PERCENT).length;
-  const placementReadyPercent = studentsAppeared > 0 ? round1((placementReadyCount / studentsAppeared) * 100) : null;
+  const placementReadyPercent = bestRows.length > 0 ? round1((placementReadyCount / bestRows.length) * 100) : null;
 
   // Incomplete = opened the test but never produced a reportable submission.
-  const attemptedIds = new Set(bestRows.map((row) => row.studentId));
   const incompleteStudents = incompleteSubmissions
     .filter((submission) => !attemptedIds.has(String(submission.user?.id || submission.userId)))
     .map((submission) => ({
@@ -563,7 +599,7 @@ const aggregateInstitutionReport = ({ meta, students = [], submissions = [], inc
   const attendedByDepartment = Array.from(attendedGroups.entries()).map(([department, list]) => ({ department, students: list }));
 
   const notAttendedStudents = students
-    .filter((student) => !attemptedIds.has(String(student.id)))
+    .filter((student) => absent(String(student.id)))
     .map((student) => ({
       name: student.fullName || "Student",
       registerNumber: getStudentNumber(student),
@@ -578,7 +614,7 @@ const aggregateInstitutionReport = ({ meta, students = [], submissions = [], inc
       const byType = {};
       (row.violationsByType || []).forEach((violation) => {
         const type = String(violation.type || "OTHER");
-        byType[type] = (byType[type] || 0) + 1;
+        byType[type] = (byType[type] || 0) + Math.max(1, Number(violation.count) || 1);
       });
       return { name: row.name, department: row.departmentName, total: row.violations, byType };
     })
@@ -588,6 +624,7 @@ const aggregateInstitutionReport = ({ meta, students = [], submissions = [], inc
     meta,
     kpis: {
       totalStudents,
+      pendingCount: pendingIds.size,
       studentsAppeared,
       studentsNotAttended,
       passedCount,
@@ -608,7 +645,7 @@ const aggregateInstitutionReport = ({ meta, students = [], submissions = [], inc
     },
     passFail: {
       passPercent: passPercentage,
-      failPercent: round1(100 - passPercentage),
+      failPercent: passPercentage == null ? null : round1(100 - passPercentage),
       passedCount,
       failedCount,
     },
@@ -647,13 +684,21 @@ const buildTestWiseResults = ({ tests = [], students = [], submissions = [], dep
   });
   const codeByTestId = new Map(ordered.map((test, index) => [String(test.id), `T${index + 1}`]));
 
-  // Best attempt per (student, test).
+  // Use the same official attempt as the institutional summary.
+  const rules = new Map(ordered.map((test) => [String(test.id), test.evaluationRule]));
+  submissions = dedupeByEvaluationRule(submissions, (row) =>
+    row.test?.evaluationRule || rules.get(String(row.testId)));
+  const pendingKeys = new Set();
   const best = new Map();
   const studentInfo = new Map(students.map((student) => [String(student.id), student]));
   submissions.forEach((submission) => {
     const sid = String(submission.user?.id || submission.userId || "");
     const tid = String(submission.testId || submission.test?.id || "");
     if (!sid || !codeByTestId.has(tid)) return;
+    if (!isScored(submission.score)) {
+      pendingKeys.add([sid, tid].join(":"));
+      return;
+    }
     const totalMarks = Number(submission.test?.totalMarks || 0);
     const scorePercent = formatScorePercent(submission.score, totalMarks);
     const key = `${sid}:${tid}`;
@@ -689,8 +734,8 @@ const buildTestWiseResults = ({ tests = [], students = [], submissions = [], dep
       registered,
       attempted,
       notAttended: Math.max(registered - attempted, 0),
-      averageScore: attempted ? round1(scores.reduce((sum, value) => sum + value, 0) / attempted) : 0,
-      passRate: attempted ? round1((scores.filter((value) => value >= PASS_THRESHOLD_PERCENT).length / attempted) * 100) : 0,
+      averageScore: attempted ? round1(scores.reduce((sum, value) => sum + value, 0) / attempted) : null,
+      passRate: passRateOf(scores),
     };
   });
 
@@ -699,6 +744,7 @@ const buildTestWiseResults = ({ tests = [], students = [], submissions = [], dep
       const sid = String(student.id);
       const cells = ordered.map((test) => {
         const tid = String(test.id);
+        if (pendingKeys.has([sid, tid].join(":"))) return { code: codeByTestId.get(tid), status: "pending", scorePercent: null };
         const result = best.get(`${sid}:${tid}`);
         if (result) {
           return {
@@ -715,7 +761,7 @@ const buildTestWiseResults = ({ tests = [], students = [], submissions = [], dep
         return { code: codeByTestId.get(tid), status: isStudentAssignedToTest(student, test) ? "absent" : "not_assigned" };
       });
       const scored = cells.filter((cell) => cell.status === "scored");
-      if (!scored.length && !cells.some((cell) => cell.status === "absent")) return null;
+      if (!scored.length && !cells.some((cell) => ["absent", "pending"].includes(cell.status))) return null;
       return {
         studentId: sid,
         name: student.fullName || "Student",
@@ -826,7 +872,7 @@ const buildInstitutionReportPayload = async ({
     delete studentWhere.OR;
   }
 
-  const students = await db.student.findMany({
+  const students = await boundedRows(db.student, {
     where: studentWhere,
     include: {
       batch: { select: { name: true, year: true, academicYear: true } },
@@ -882,7 +928,7 @@ const buildInstitutionReportPayload = async ({
     }
 
     [submissions, incompleteSubmissions] = await Promise.all([
-      db.submission.findMany({
+      reportSubmissions(db, {
         where: {
           collegeId,
           testId: { in: testIds },
@@ -892,7 +938,7 @@ const buildInstitutionReportPayload = async ({
         },
         include: REPORT_SUBMISSION_INCLUDE,
       }),
-      db.submission.findMany({
+      reportSubmissions(db, {
         where: {
           collegeId,
           testId: { in: testIds },

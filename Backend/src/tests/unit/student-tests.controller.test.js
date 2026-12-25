@@ -3,6 +3,7 @@ const {
   listUpcomingTests,
   saveAnswer,
   startTest,
+  sanitizeQuestionsForStudent,
 } = require("../../controllers/Students/tests.controller");
 const { withRedisLock } = require("../../services/redis-lock.service");
 const { getCachedTestQuestions, setCachedTestQuestions } = require("../../services/test-cache.service");
@@ -52,6 +53,7 @@ jest.mock("../../services/test-config.service", () => ({
 
 jest.mock("../../services/exam-violation.service", () => ({
   recordExamViolation: jest.fn(),
+  countActionableViolations: jest.fn(async () => 0),
 }));
 
 jest.mock("../../services/student-test-assignment.service", () => ({
@@ -90,6 +92,38 @@ const createStartRequest = () => ({
 });
 
 describe("student tests controller", () => {
+  describe("sanitizeQuestionsForStudent (answer-material leak regression)", () => {
+    // Regression: `fingerprint` is sha256(prompt):sha256(options):sha256(correctAnswer).
+    // Segment 3 lets a student brute-force the correct answer against the visible
+    // options, so it must never survive sanitization in a student payload.
+    it("strips the fingerprint and every known correct-answer field", () => {
+      const [safe] = sanitizeQuestionsForStudent([
+        {
+          id: "q-1",
+          prompt: "What is 2+2?",
+          options: ["3", "4", "5"],
+          correctOption: 1,
+          correctAnswer: "4",
+          explanation: "Basic arithmetic",
+          fingerprint: "aaa:bbb:ccc",
+        },
+      ]);
+
+      expect(safe).toEqual({ id: "q-1", prompt: "What is 2+2?", options: ["3", "4", "5"] });
+    });
+
+    it("strips sensitive fields nested inside arbitrary structures", () => {
+      const [safe] = sanitizeQuestionsForStudent([
+        { id: "q-2", meta: { answerKey: "A", nested: { isCorrect: true, note: "ok" } } },
+      ]);
+
+      expect(safe.meta.answerKey).toBeUndefined();
+      expect(safe.meta.nested.isCorrect).toBeUndefined();
+      // Non-sensitive nested data must survive the recursive sanitizer.
+      expect(safe.meta.nested.note).toBe("ok");
+    });
+  });
+
   beforeEach(() => {
     jest.clearAllMocks();
     withRedisLock.mockImplementation(async ({ task }) => task({ lockAcquired: false }));
@@ -312,9 +346,11 @@ describe("saveAnswer closes the submit/answer-write race", () => {
         upsert: answerUpsert,
       },
       violation: {
+        findMany: jest.fn(async () => []),
         count: jest.fn(async () => 0),
       },
       violation: {
+        findMany: jest.fn(async () => []),
         count: jest.fn(async () => 0),
       },
       question: {
@@ -391,6 +427,7 @@ describe("saveAnswer closes the submit/answer-write race", () => {
         upsert: answerUpsert,
       },
       violation: {
+        findMany: jest.fn(async () => []),
         count: jest.fn(async () => 0),
       },
       question: {

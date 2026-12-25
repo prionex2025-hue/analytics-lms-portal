@@ -112,7 +112,7 @@ const computeItemAnalysis = ({ questions = [], submissions = [], answers = [] } 
     if (attempts > 0 && difficulty < 0.3) reasons.push("VERY_HARD");
     if (attempts > 0 && difficulty >= 0.95) reasons.push("TOO_EASY");
     const topDistractor = distractors
-      .filter((option) => !option.isCorrect)
+      .filter((option) => !option.isCorrect && option.count > 0)
       .sort((a, b) => b.count - a.count)[0] || null;
     if (topDistractor && attempts > 0 && topDistractor.count > correct) reasons.push("DISTRACTOR_BEATS_KEY");
 

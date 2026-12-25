@@ -254,6 +254,7 @@ const deleteDepartmentGlobal = asyncHandler(async (req, res) => {
     include: {
       _count: {
         select: {
+          admins: true,
           batches: true,
           students: true,
           tests: true,
@@ -271,17 +272,18 @@ const deleteDepartmentGlobal = asyncHandler(async (req, res) => {
     throw new ApiError(400, `Typed acknowledgment mismatch. Expected: ${expectedConfirmation}`);
   }
 
-  if ((existing._count?.batches || 0) > 0 || (existing._count?.students || 0) > 0 || (existing._count?.tests || 0) > 0) {
+  const linkedCounts = {
+    admins: Number(existing?._count?.admins || 0),
+    batches: Number(existing?._count?.batches || 0),
+    students: Number(existing?._count?.students || 0),
+    tests: Number(existing?._count?.tests || 0),
+  };
+
+  if (Object.values(linkedCounts).some((count) => count > 0)) {
     throw new ApiError(
       409,
       "Cannot delete department with linked records",
-      {
-        linkedCounts: {
-          batches: existing._count?.batches || 0,
-          students: existing._count?.students || 0,
-          tests: existing._count?.tests || 0,
-        },
-      },
+      { linkedCounts },
       "DEPARTMENT_DELETE_BLOCKED"
     );
   }

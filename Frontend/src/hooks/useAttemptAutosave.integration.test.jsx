@@ -2,7 +2,7 @@ import React from "react";
 import { Provider } from "react-redux";
 import { configureStore } from "@reduxjs/toolkit";
 import { renderHook, act, waitFor } from "@testing-library/react";
-import testReducer from "@/features/Students/testSlice";
+import testReducer, { setAnswer } from "@/features/Students/testSlice";
 import { useAttemptAutosave } from "@/hooks/useAttemptAutosave";
 import { studentApi } from "@/services/studentApi";
 
@@ -169,6 +169,27 @@ describe("useAttemptAutosave integration", () => {
       });
     });
 
+    unmount();
+  });
+
+  it("drains edits made while a save is pending before allowing submission", async () => {
+    let acknowledge;
+    studentApi.patchAttemptAnswers.mockImplementationOnce(() =>
+      new Promise((resolve) => { acknowledge = resolve; })
+    ).mockResolvedValue({ saved: true });
+    const store = createStore();
+    const wrapper = ({ children }) => <Provider store={store}>{children}</Provider>;
+    const { result, unmount } = renderHook(() => useAttemptAutosave(), { wrapper });
+    await act(async () => {
+      const flush = result.current.flushPendingSaves();
+      await Promise.resolve();
+      store.dispatch(setAnswer({ question_id: "q1", answer: { selected_option: "B" } }));
+      const submit = result.current.flushPendingSaves();
+      acknowledge({ saved: true });
+      expect(await Promise.all([flush, submit])).toEqual([true, true]);
+    });
+    expect(studentApi.patchAttemptAnswers.mock.calls.map(([p]) => p.changedAnswers[0].selected_option)).toEqual(["A", "B"]);
+    expect(store.getState().test.changed_answer_ids).toEqual([]);
     unmount();
   });
 

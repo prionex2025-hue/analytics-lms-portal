@@ -16,6 +16,11 @@ import { Counter, Gauge, Rate, Trend } from "k6/metrics";
 import { SharedArray } from "k6/data";
 
 const BASE_URL = (__ENV.BASE_URL || "http://localhost:5000").replace(/\/+$/, "");
+if (!/^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?\/?$/.test(BASE_URL) &&
+    (!/^https:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(BASE_URL) || __ENV.AUTHORIZED_STAGING_ORIGIN !== BASE_URL)) {
+  throw new Error("Use loopback or an explicitly authorized HTTPS staging origin");
+}
+
 const ACCOUNTS_FILE = __ENV.ACCOUNTS_FILE || "student_accounts.json";
 const TEST_ID = __ENV.TEST_ID || "";
 const PROFILE = String(__ENV.PROFILE || "500").trim();
@@ -93,6 +98,7 @@ const submitLatency = new Trend("exam_submit_latency", true);
 const activeExams = new Gauge("exams_in_progress");
 
 export const options = {
+  maxRedirects: 0,
   tags: { profile: PROFILE, test_id: TEST_ID || "auto" },
   scenarios: {
     exam: {
@@ -166,8 +172,7 @@ const expectOk = (response, route, acceptedStatuses = [200]) => {
   if (!ok) {
     apiFailures.add(1, { route, status: String(response.status) });
     if (DEBUG_FAILURES) {
-      const body = String(response.body || "").slice(0, 300);
-      console.error(`${route} failed: status=${response.status} body=${body}`);
+      console.error(`${route} failed: status=${response.status}`);
     }
   }
   check(response, { [`${route} ok`]: () => ok });

@@ -23,7 +23,7 @@ const requiredEnv = (name) => {
     });
     const loginJson = await loginRes.json();
     if (!loginRes.ok) {
-      console.error("Login failed", loginJson);
+      console.error("Login failed", loginRes.status);
       process.exit(1);
     }
 
@@ -42,10 +42,10 @@ const requiredEnv = (name) => {
     });
     const collegeJson = await collegeRes.json();
     if (!collegeRes.ok) {
-      console.error("Create college failed", collegeJson);
+      console.error("Create college failed", collegeRes.status);
       process.exit(1);
     }
-    console.log("Created college:", collegeJson.id || collegeJson);
+    console.log("Created college:", collegeRes.status);
 
     const collegeId = collegeJson.id;
     const studentPayload = {
@@ -62,11 +62,11 @@ const requiredEnv = (name) => {
       body: JSON.stringify(studentPayload),
     });
 
-    const studentJson = await studentRes.json();
-    console.log("Create student status:", studentRes.status, studentJson);
+    await studentRes.body?.cancel();
+    console.log("Create student status:", studentRes.status);
     process.exitCode = studentRes.ok ? 0 : 2;
   } catch (error) {
-    console.error("Test script error", error);
+    console.error("Test script error", error.name);
     process.exit(1);
   }
 })();

@@ -18,12 +18,11 @@ const requiredEnv = (name) => {
       body: JSON.stringify({ identifier, password }),
     });
 
-    const text = await response.text();
+    await response.body?.cancel();
     console.log("STATUS", response.status);
-    console.log(text);
     process.exitCode = response.ok ? 0 : 2;
   } catch (error) {
-    console.error("ERR", error);
+    console.error("ERR", error.name);
     process.exitCode = 1;
   }
 })();

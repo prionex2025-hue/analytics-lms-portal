@@ -19,7 +19,8 @@ const submissionTime = (submission) => {
 };
 
 const submissionScore = (submission) => {
-  const score = Number(submission?.score);
+  if (submission?.score == null || submission.score === "") return -Infinity;
+  const score = Number(submission.score);
   return Number.isFinite(score) ? score : 0;
 };
 
@@ -69,9 +70,59 @@ const dedupeByEvaluationRule = (submissions = [], ruleFor) => {
   return [...chosen.values()];
 };
 
+// Database-side equivalent of prefersAttempt/dedupeByEvaluationRule for MongoDB
+// aggregation pipelines: collapses each (userId, testId) partition to the one
+// official attempt the test's evaluationRule selects, so ranking/averaging over
+// a partition never hydrates every attempt into Node.
+//
+// Emits three stages: a $group that buckets each partition's attempts, a
+// $addFields that picks the official attempt (BEST_ATTEMPT = highest score,
+// LAST_ATTEMPT = most recent; later attempt / higher _id breaks ties), and a
+// $replaceRoot restoring the chosen submission document. `ruleField` must point
+// at the resolved evaluationRule on each pre-group document (e.g.
+// "$test.evaluationRule" after a test $lookup). Requires MongoDB 5.2+
+// ($sortArray). Uses $group/$sortArray rather than $setWindowFields because
+// window ranking functions require a single-field sortBy, and this must stay
+// usable inside a $facet sub-pipeline (nested $facet is not allowed).
+const evaluationDedupeStages = ({ ruleField = "$test.evaluationRule" } = {}) => [
+  {
+    $group: {
+      _id: { userId: "$userId", testId: "$testId" },
+      // Constant within a partition (one test per testId); any row resolves it.
+      rule: { $first: { $toUpper: { $toString: { $ifNull: [ruleField, ""] } } } },
+      attempts: { $push: "$$ROOT" },
+    },
+  },
+  {
+    $addFields: {
+      chosen: {
+        $let: {
+          vars: {
+            best: {
+              $sortArray: { input: "$attempts", sortBy: { score: -1, submittedAt: -1, attemptNumber: -1, _id: -1 } },
+            },
+            last: {
+              $sortArray: { input: "$attempts", sortBy: { submittedAt: -1, attemptNumber: -1, _id: -1 } },
+            },
+          },
+          in: {
+            $cond: [
+              { $eq: ["$rule", "LAST_ATTEMPT"] },
+              { $arrayElemAt: ["$$last", 0] },
+              { $arrayElemAt: ["$$best", 0] },
+            ],
+          },
+        },
+      },
+    },
+  },
+  { $replaceRoot: { newRoot: "$chosen" } },
+];
+
 module.exports = {
   normalizeEvaluationRule,
   prefersAttempt,
   evaluationOrderBy,
   dedupeByEvaluationRule,
+  evaluationDedupeStages,
 };

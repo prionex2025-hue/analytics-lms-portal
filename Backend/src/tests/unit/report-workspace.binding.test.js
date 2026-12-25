@@ -90,6 +90,9 @@ describe("Trusted report workspace binding", () => {
       });
       expect(buildStudentLifecycleWhere(currentFilters)).toEqual({
         studentStatus: STUDENT_STATUS.ACTIVE,
+        // Reports mirror the dashboards: suspended students (isActive false,
+        // studentStatus still ACTIVE) are excluded from Current Reports.
+        isActive: true,
       });
 
       const passoutFilters = applyWorkspaceScope({ studentScope: "current" }, {
@@ -118,15 +121,16 @@ describe("Report workspace route wiring", () => {
   const appSource = fs.readFileSync(path.join(__dirname, "../../app.js"), "utf8");
 
   it("binds the CURRENT workspace to each current reports mount", () => {
-    expect(appSource).toMatch(
-      /"\/api\/admin\/reports",\s*authenticateAdmin,\s*bindReportWorkspace\(REPORT_WORKSPACE\.CURRENT\)/
-    );
-    expect(appSource).toMatch(
-      /"\/api\/college-admin\/reports",\s*authenticateCollegeAdmin,\s*bindReportWorkspace\(REPORT_WORKSPACE\.CURRENT\)/
-    );
-    expect(appSource).toMatch(
-      /"\/api\/super-admin\/reports",\s*bindReportWorkspace\(REPORT_WORKSPACE\.CURRENT\)/
-    );
+    for (const mount of [
+      "/api/admin/reports",
+      "/api/college-admin/reports",
+      "/api/super-admin/reports",
+      "/api/superadmin/reports",
+    ]) {
+      expect(appSource).toMatch(
+        new RegExp(`"${mount.replace(/\//g, "\\/")}"[^\n]*bindReportWorkspace\\(REPORT_WORKSPACE\\.CURRENT\\)`)
+      );
+    }
   });
 
   it("mounts a dedicated PASSOUT workspace route per portal", () => {

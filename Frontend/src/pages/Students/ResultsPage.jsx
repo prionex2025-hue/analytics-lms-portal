@@ -32,13 +32,14 @@ import { cn } from "@/lib/utils";
 import { ui } from "@/styles/ui-tokens";
 
 function MetricBar({ label, value }) {
+  const isHidden = value === null || value === undefined;
   return (
     <div>
       <div className="flex items-center justify-between text-sm">
         <span className="text-text-secondary">{label}</span>
-        <span className="font-semibold tabular-nums text-text-primary">{formatPercent(value)}</span>
+        <span className="font-semibold tabular-nums text-text-primary">{isHidden ? "Hidden" : formatPercent(value)}</span>
       </div>
-      <Progress value={clampPercent(value)} aria-label={label} className="mt-2 h-1.5 bg-muted **:data-[slot=progress-indicator]:bg-primary" />
+      <Progress value={isHidden ? 0 : clampPercent(value)} aria-label={label} className="mt-2 h-1.5 bg-muted **:data-[slot=progress-indicator]:bg-primary" />
     </div>
   );
 }
@@ -173,9 +174,12 @@ const resolveBreakdown = (payload) => {
   return rows.map((item, index) => {
     const studentRaw = item?.student_answer ?? item?.studentAnswer;
     const correctRaw = item?.correct_answer ?? item?.correctAnswer;
-    const marks = toNumber(item?.marks ?? item?.obtained_marks ?? item?.obtainedMarks ?? 0);
+    const rawCorrect = item?.is_correct ?? item?.isCorrect;
+    const rawMarks = item?.marks ?? item?.obtained_marks ?? item?.obtainedMarks;
+    const isCorrect = rawCorrect === null || rawCorrect === undefined ? null : Boolean(rawCorrect);
+    const marks = rawMarks === null || rawMarks === undefined ? null : toNumber(rawMarks, 0);
     const totalMarks = toNumber(item?.total_marks ?? item?.max_marks ?? item?.maxMarks ?? 0);
-    const scorePercent = totalMarks > 0 ? (marks / totalMarks) * 100 : 0;
+    const scorePercent = totalMarks > 0 && marks !== null ? (marks / totalMarks) * 100 : 0;
 
     return {
       id: item?.id || item?.question_id || item?.questionId || `q-${index + 1}`,
@@ -187,7 +191,7 @@ const resolveBreakdown = (payload) => {
       marks,
       totalMarks,
       scorePercent,
-      isCorrect: Boolean(item?.is_correct ?? item?.isCorrect),
+      isCorrect,
       isAnswered: hasAnswer(studentRaw),
       explanationVideoUrl: safeHttpUrl(item?.explanation_video_url ?? item?.explanationVideoUrl),
     };
@@ -229,11 +233,11 @@ export default function ResultsPage() {
   const endDate = resolveEndDate(result);
   const breakdown = useMemo(() => resolveBreakdown(result), [result]);
   const testCompleted = isCompletedTest(result);
-  const canReviewAnswers = Boolean(result?.can_review_answers || result?.canReviewAnswers);
   const hasTestEnded = !endDate || Date.now() >= endDate;
 
   const showFullDetails =
-    canReviewAnswers || testCompleted || (hasTestEnded && (reviewMode === "show_all" || reviewMode === "show_after_deadline"));
+    result?.can_review_answers ?? result?.canReviewAnswers ??
+    (testCompleted || (hasTestEnded && (reviewMode === "show_all" || reviewMode === "show_after_deadline")));
 
   const violationSubmitted = Boolean(
     result?.violation_submit ||
@@ -276,18 +280,20 @@ export default function ResultsPage() {
   const metrics = useMemo(() => {
     const totalQuestions = breakdown.length;
     const attempted = breakdown.filter((item) => item.isAnswered).length;
-    const correct = breakdown.filter((item) => item.isCorrect).length;
-    const incorrect = breakdown.filter((item) => item.isAnswered && !item.isCorrect).length;
+    const hasCorrectness = breakdown.some((item) => item.isCorrect !== null && item.isCorrect !== undefined);
+    const correct = hasCorrectness ? breakdown.filter((item) => item.isCorrect === true).length : (result.correct_count ?? null);
+    const incorrect = correct === null ? null : Math.max(0, attempted - correct);
     const unanswered = Math.max(0, totalQuestions - attempted);
 
     const totalMarksFromBreakdown = breakdown.reduce((sum, item) => sum + item.totalMarks, 0);
-    const marksFromBreakdown = breakdown.reduce((sum, item) => sum + item.marks, 0);
+    const marksFromBreakdown = breakdown.reduce((sum, item) => sum + toNumber(item.marks, 0), 0);
+    const hasBreakdownMarks = breakdown.some((item) => item.marks !== null && item.marks !== undefined);
 
     const totalMarks = totalMarksFromBreakdown || summaryTotalMarks;
-    const marksEarned = totalMarksFromBreakdown ? marksFromBreakdown : summaryObtainedMarks || score;
+    const marksEarned = summaryTotalMarks ? summaryObtainedMarks : hasBreakdownMarks ? marksFromBreakdown : score;
 
     const scorePercent = totalMarks ? (marksEarned / totalMarks) * 100 : summaryPercent || 0;
-    const accuracyPercent = totalQuestions ? (correct / totalQuestions) * 100 : 0;
+    const accuracyPercent = correct === null || totalQuestions === 0 ? null : (correct / totalQuestions) * 100;
     const attemptRate = totalQuestions ? (attempted / totalQuestions) * 100 : 0;
     const avgTimePerQuestion = totalQuestions ? timeTaken / totalQuestions : 0;
 
@@ -303,8 +309,9 @@ export default function ResultsPage() {
       accuracyPercent,
       attemptRate,
       avgTimePerQuestion,
+      hasCorrectness,
     };
-  }, [breakdown, score, summaryObtainedMarks, summaryPercent, summaryTotalMarks, timeTaken]);
+  }, [breakdown, result.correct_count, score, summaryObtainedMarks, summaryPercent, summaryTotalMarks, timeTaken]);
 
   const topicStats = useMemo(() => {
     if (breakdown.length === 0) {
@@ -316,26 +323,39 @@ export default function ResultsPage() {
     breakdown.forEach((item) => {
       const key = item.topic || "General";
       if (!map.has(key)) {
-        map.set(key, { topic: key, totalMarks: 0, marks: 0, total: 0, correct: 0, attempted: 0 });
+        map.set(key, { topic: key, totalMarks: 0, marks: 0, total: 0, correct: 0, attempted: 0, hasScoring: false });
       }
 
       const stats = map.get(key);
       stats.totalMarks += item.totalMarks;
-      stats.marks += item.marks;
+      if (item.marks !== null && item.marks !== undefined) {
+        stats.marks += item.marks;
+        stats.hasScoring = true;
+      }
       stats.total += 1;
-      stats.correct += item.isCorrect ? 1 : 0;
+      if (item.isCorrect === true) {
+        stats.correct += 1;
+        stats.hasScoring = true;
+      } else if (item.isCorrect === false) {
+        stats.hasScoring = true;
+      }
       stats.attempted += item.isAnswered ? 1 : 0;
     });
 
     return [...map.values()].map((stats) => ({
       ...stats,
-      scorePercent: stats.totalMarks ? (stats.marks / stats.totalMarks) * 100 : stats.total ? (stats.correct / stats.total) * 100 : 0,
-      accuracyPercent: stats.total ? (stats.correct / stats.total) * 100 : 0,
+      scorePercent: stats.hasScoring
+        ? (stats.totalMarks ? (stats.marks / stats.totalMarks) * 100 : stats.total ? (stats.correct / stats.total) * 100 : 0)
+        : null,
+      accuracyPercent: stats.hasScoring && stats.total ? (stats.correct / stats.total) * 100 : null,
       attemptRate: stats.total ? (stats.attempted / stats.total) * 100 : 0,
     }));
   }, [breakdown]);
 
-  const sortedTopics = useMemo(() => [...topicStats].sort((a, b) => b.scorePercent - a.scorePercent), [topicStats]);
+  const sortedTopics = useMemo(
+    () => [...topicStats].filter((item) => item.scorePercent !== null).sort((a, b) => b.scorePercent - a.scorePercent),
+    [topicStats]
+  );
   const strongestTopic = sortedTopics[0] || null;
   const weakestTopic = sortedTopics.length > 1 ? sortedTopics[sortedTopics.length - 1] : null;
 
@@ -560,7 +580,13 @@ export default function ResultsPage() {
         <TabsContent value="overview">
           <div className="space-y-4">
             <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-              <StatTile icon={Target} label="Accuracy" value={formatPercent(metrics.accuracyPercent)} hint={`${metrics.correct} correct out of ${metrics.totalQuestions || 0}`} tone="success" />
+              <StatTile
+                icon={Target}
+                label="Accuracy"
+                value={metrics.accuracyPercent === null ? "Hidden" : formatPercent(metrics.accuracyPercent)}
+                hint={metrics.correct === null ? "Available after review is released." : `${metrics.correct} correct out of ${metrics.totalQuestions || 0}`}
+                tone="success"
+              />
               <StatTile icon={ListChecks} label="Attempted" value={`${metrics.attempted}/${metrics.totalQuestions || 0}`} hint={`${formatPercent(metrics.attemptRate)} attempt rate`} />
               <StatTile icon={Gauge} label="Avg time / question" value={metrics.totalQuestions ? formatDuration(metrics.avgTimePerQuestion) : "-"} hint="Pace per question" tone="neutral" />
               <StatTile icon={Clock3} label="Time taken" value={timeTakenRaw == null ? "-" : formatDuration(timeTaken)} hint="Total duration" tone="neutral" />
@@ -586,7 +612,7 @@ export default function ResultsPage() {
                     </p>
                     <p className="mt-1.5 text-sm font-semibold text-text-primary">{strongestTopic ? strongestTopic.topic : "Not enough data"}</p>
                     <p className="mt-0.5 text-xs text-text-secondary">
-                      {strongestTopic ? `${formatPercent(strongestTopic.scorePercent)} score` : "Complete more items to unlock."}
+                      {strongestTopic && strongestTopic.scorePercent !== null ? `${formatPercent(strongestTopic.scorePercent)} score` : "Available after review is released."}
                     </p>
                   </div>
                   <div className="rounded-lg border border-danger/20 bg-danger/5 p-3">
@@ -596,7 +622,7 @@ export default function ResultsPage() {
                     </p>
                     <p className="mt-1.5 text-sm font-semibold text-text-primary">{weakestTopic ? weakestTopic.topic : "Not enough data"}</p>
                     <p className="mt-0.5 text-xs text-text-secondary">
-                      {weakestTopic ? `${formatPercent(weakestTopic.scorePercent)} score` : "Keep practicing to reveal gaps."}
+                      {weakestTopic && weakestTopic.scorePercent !== null ? `${formatPercent(weakestTopic.scorePercent)} score` : "Available after review is released."}
                     </p>
                   </div>
                 </div>
@@ -634,11 +660,11 @@ export default function ResultsPage() {
                     <li key={topic.topic}>
                       <div className="flex items-center justify-between gap-3 text-sm">
                         <span className="truncate font-medium text-text-primary">{topic.topic}</span>
-                        <span className="font-semibold tabular-nums text-text-primary">{formatPercent(topic.scorePercent)}</span>
+                        <span className="font-semibold tabular-nums text-text-primary">{topic.scorePercent === null ? "Hidden" : formatPercent(topic.scorePercent)}</span>
                       </div>
-                      <Progress value={clampPercent(topic.scorePercent)} className="mt-2 h-1.5 bg-muted **:data-[slot=progress-indicator]:bg-primary" />
+                      <Progress value={topic.scorePercent === null ? 0 : clampPercent(topic.scorePercent)} className="mt-2 h-1.5 bg-muted **:data-[slot=progress-indicator]:bg-primary" />
                       <div className="mt-1.5 flex items-center justify-between text-xs text-text-secondary">
-                        <span>{topic.correct}/{topic.total} correct</span>
+                        <span>{topic.scorePercent === null ? "Review locked" : `${topic.correct}/${topic.total} correct`}</span>
                         <span>{formatPercent(topic.attemptRate)} attempted</span>
                       </div>
                     </li>
@@ -706,8 +732,8 @@ export default function ResultsPage() {
                   <span className="mr-1">
                     Showing {filteredBreakdown.length} of {breakdown.length || 0} questions
                   </span>
-                  <StatusBadge tone="success" icon={CheckCircle2}>Correct {metrics.correct}</StatusBadge>
-                  <StatusBadge tone="danger" icon={XCircle}>Incorrect {metrics.incorrect}</StatusBadge>
+                  <StatusBadge tone="success" icon={CheckCircle2}>Correct {metrics.correct ?? "Hidden"}</StatusBadge>
+                  <StatusBadge tone="danger" icon={XCircle}>Incorrect {metrics.incorrect ?? "Hidden"}</StatusBadge>
                   <StatusBadge tone="neutral" icon={CircleDashed}>Unanswered {metrics.unanswered}</StatusBadge>
                 </div>
               </Panel>
@@ -719,11 +745,13 @@ export default function ResultsPage() {
               ) : (
                 <ol className="space-y-3">
                   {filteredBreakdown.map((item) => {
-                    const status = item.isAnswered
-                      ? item.isCorrect
+                    const status = !item.isAnswered
+                      ? { label: "Unanswered", tone: "neutral", Icon: Timer, accent: "bg-border" }
+                      : item.isCorrect === true
                         ? { label: "Correct", tone: "success", Icon: CheckCircle2, accent: "bg-success" }
-                        : { label: "Incorrect", tone: "danger", Icon: XCircle, accent: "bg-danger" }
-                      : { label: "Unanswered", tone: "neutral", Icon: Timer, accent: "bg-border" };
+                        : item.isCorrect === false
+                          ? { label: "Incorrect", tone: "danger", Icon: XCircle, accent: "bg-danger" }
+                          : { label: "Answered", tone: "neutral", Icon: CircleDashed, accent: "bg-border" };
 
                     return (
                       <li key={item.id} className={cn(ui.card, "relative overflow-hidden p-4 pl-5 sm:p-5 sm:pl-6")}>

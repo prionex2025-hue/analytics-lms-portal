@@ -1,4 +1,5 @@
 const models = require("../../models");
+const crypto = require("crypto");
 const { createAuditLog } = require("../../services/audit.service");
 const { completeSubmission } = require("../../services/test.service");
 const { emitToCollege, emitToTestRoom } = require("../../realtime/socket");
@@ -33,6 +34,7 @@ const {
   assertAdminCanControlTest,
   decorateAdminTestAccess,
 } = require("../../utils/admin-test-access");
+const { resolveTestAudience } = require("../../services/test-audience.service");
 
 const TEST_STATUS = {
   DRAFT: "DRAFT",
@@ -113,14 +115,12 @@ function normalizeCorrectAnswer(answer, type) {
   return normalized;
 }
 
+// Fingerprint hash. Must stay byte-identical across every copy of this helper
+// (question.schema.js, clone.service.js, Admin/SuperAdmin tests controllers,
+// duplicate-detection.service.js): the writers and the duplicate matcher have
+// to agree on the stored `question.fingerprint` format.
 function hashString(str) {
-  let hash = 0;
-  for (let i = 0; i < str.length; i++) {
-    const char = str.charCodeAt(i);
-    hash = ((hash << 5) - hash) + char;
-    hash = hash & hash;
-  }
-  return Math.abs(hash).toString(36);
+  return crypto.createHash("sha256").update(String(str), "utf8").digest("hex");
 }
 
 function generateQuestionFingerprint(doc) {
@@ -1393,7 +1393,29 @@ const deleteTest = asyncHandler(async (req, res) => {
     );
   }
 
-  await db.test.delete({ where: { id: testId } });
+  // Cascade every dependent row for this test (questions, batch assignments,
+  // sessions, agreements and any zero-submission leftovers) atomically — the
+  // guard above only allows DRAFT tests with zero submissions, which is exactly
+  // the state where `question`/`testBatch` rows still exist. Mirrors the
+  // Super Admin deactivate cascade.
+  await db.$transaction(async (tx) => {
+    const submissions = await tx.submission.findMany({
+      where: { testId },
+      select: { id: true },
+    });
+    const submissionIds = submissions.map((item) => item.id);
+
+    await tx.testSession.deleteMany({ where: { testId } });
+    await tx.testInstructionAgreement.deleteMany({ where: { testId } });
+    if (submissionIds.length > 0) {
+      await tx.answer.deleteMany({ where: { submissionId: { in: submissionIds } } });
+      await tx.violation.deleteMany({ where: { submissionId: { in: submissionIds } } });
+    }
+    await tx.submission.deleteMany({ where: { testId } });
+    await tx.question.deleteMany({ where: { testId } });
+    await tx.testBatch.deleteMany({ where: { testId } });
+    await tx.test.delete({ where: { id: testId } });
+  });
 
   await createAuditLog({
     action: "TEST_DELETED",
@@ -1702,6 +1724,13 @@ const forceSubmitAttempt = asyncHandler(async (req, res) => {
   await assertAdminCanViewTest({ db, req, test: submission.test });
   assertAdminCanControlTest(req, submission.test);
 
+  // Department admins may only act on their own department's attempts (mirrors
+  // getLiveMonitoring). Submissions of other departments are treated as absent.
+  const scopedDepartmentId = getScopedDepartmentId(req, { requiredForDepartmentAdmin: false });
+  if (scopedDepartmentId && String(submission.user?.departmentId || "") !== String(scopedDepartmentId)) {
+    throw new ApiError(404, "Submission not found");
+  }
+
   if (submission.status !== "IN_PROGRESS") {
     throw new ApiError(409, "Submission is already completed", null, "SUBMISSION_ALREADY_COMPLETED");
   }
@@ -1771,6 +1800,13 @@ const extendAttemptTime = asyncHandler(async (req, res) => {
 
   await assertAdminCanViewTest({ db, req, test: submission.test });
   assertAdminCanControlTest(req, submission.test);
+
+  // Department admins may only extend their own department's attempts
+  // (mirrors getLiveMonitoring / forceSubmitAttempt).
+  const scopedDepartmentId = getScopedDepartmentId(req, { requiredForDepartmentAdmin: false });
+  if (scopedDepartmentId && String(submission.user?.departmentId || "") !== String(scopedDepartmentId)) {
+    throw new ApiError(404, "Submission not found");
+  }
 
   if (submission.status !== "IN_PROGRESS") {
     throw new ApiError(409, "Only in-progress attempts can be extended", null, "SUBMISSION_NOT_ACTIVE");
@@ -1858,7 +1894,46 @@ const extendAttemptTime = asyncHandler(async (req, res) => {
   res.status(200).json({ message: "Time extended", session: updated });
 });
 
+/**
+ * Authoritative publish/creation audience preview for the admin & college
+ * admin portals. Uses the exact same eligibility predicate as student test
+ * visibility and admin report participation. College and department scope are
+ * always derived from the authenticated principal, never the request body.
+ */
+const previewTestAudience = asyncHandler(async (req, res) => {
+  const m = await models.init();
+  const db = m.dbClient;
+  const collegeId = String(req.admin?.collegeId || req.collegeId || "").trim();
+  if (!collegeId) {
+    throw new ApiError(403, "Admin college context is required for audience preview", null, "MISSING_COLLEGE_CONTEXT");
+  }
+
+  const scopedDepartmentId = getScopedDepartmentId(req);
+  const audience = await resolveTestAudience({
+    db,
+    criteria: {
+      ...(req.body || {}),
+      collegeIds: [collegeId],
+      scopeDepartmentId: scopedDepartmentId,
+    },
+  });
+
+  res.status(200).json({
+    eligibleStudentsCount: audience.eligibleStudentsCount,
+    audienceSummary: audience.audienceSummary,
+    criteria: {
+      assignmentMethod: audience.criteria.assignmentMethod,
+      departmentIds: audience.criteria.departmentIds,
+      batchIds: audience.criteria.batchIds,
+      years: audience.criteria.years,
+      collegeIds: audience.criteria.collegeIds,
+    },
+    resolution: "dynamic_on_active_students",
+  });
+});
+
 module.exports = {
+  previewTestAudience,
   createTest,
   getTests,
   getTestById,

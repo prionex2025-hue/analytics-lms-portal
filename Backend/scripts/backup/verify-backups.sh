@@ -2,6 +2,7 @@
 set -eu
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+. "$SCRIPT_DIR/archive.sh"
 PROJECT_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../../.." && pwd)
 ENV_FILE=${ENV_FILE:-"$PROJECT_ROOT/Backend/.env.production"}
 
@@ -42,14 +43,14 @@ assert_non_empty_file() {
   fi
 }
 
-MONGODB_BACKUP_ARCHIVE=${MONGODB_BACKUP_ARCHIVE:-$(find_latest "$MONGODB_BACKUP_DIR" "mongodb-*.archive.gz" || true)}
-UPLOADS_BACKUP_ARCHIVE=${UPLOADS_BACKUP_ARCHIVE:-$(find_latest "$UPLOADS_BACKUP_DIR" "uploads-*.tar.gz" || true)}
+MONGODB_BACKUP_ARCHIVE=${MONGODB_BACKUP_ARCHIVE:-$(find_latest "$MONGODB_BACKUP_DIR" "mongodb-*.archive.gz.gpg" || true)}
+UPLOADS_BACKUP_ARCHIVE=${UPLOADS_BACKUP_ARCHIVE:-$(find_latest "$UPLOADS_BACKUP_DIR" "uploads-*.tar.gz.gpg" || true)}
 
 assert_non_empty_file "$MONGODB_BACKUP_ARCHIVE" "MongoDB"
 assert_non_empty_file "$UPLOADS_BACKUP_ARCHIVE" "Uploads"
 
-gzip -t "$MONGODB_BACKUP_ARCHIVE"
-tar -tzf "$UPLOADS_BACKUP_ARCHIVE" >/dev/null
+verify_archive "$MONGODB_BACKUP_ARCHIVE"
+verify_archive "$UPLOADS_BACKUP_ARCHIVE"
 
 echo "Verified MongoDB backup: $MONGODB_BACKUP_ARCHIVE"
 echo "Verified uploads backup: $UPLOADS_BACKUP_ARCHIVE"

@@ -27,6 +27,16 @@ export default function StudentTable({ rows, table, pagination, loading, onSort,
   const [flaggedIds, setFlaggedIds] = useState(() => new Set());
   const [flagError, setFlagError] = useState("");
 
+  const escapeHtml = (value) => {
+    if (value == null) return "";
+    return String(value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#039;");
+  };
+
   const exportStudentPdf = (row) => {
     const popup = window.open("", "_blank", "noopener,noreferrer,width=900,height=700");
     if (!popup) return;
@@ -44,14 +54,14 @@ export default function StudentTable({ rows, table, pagination, loading, onSort,
         <body>
           <h2>Student Report</h2>
           <div class="card">
-            <p><strong>Name:</strong> ${row.studentName || "-"}</p>
-            <p><strong>Department:</strong> ${row.department || "-"}</p>
-            <p><strong>Batch:</strong> ${row.batch || "-"}</p>
-            <p><strong>Test:</strong> ${row.testName || "-"}</p>
+            <p><strong>Name:</strong> ${escapeHtml(row.studentName || "-")}</p>
+            <p><strong>Department:</strong> ${escapeHtml(row.department || "-")}</p>
+            <p><strong>Batch:</strong> ${escapeHtml(row.batch || "-")}</p>
+            <p><strong>Test:</strong> ${escapeHtml(row.testName || "-")}</p>
             <p><strong>Score:</strong> ${Number(row.scorePercent ?? row.accuracy ?? row.score ?? 0).toFixed(1)}%</p>
             <p><strong>Marks:</strong> ${Number(row.obtainedMarks ?? 0).toFixed(2)} / ${Number(row.totalMarks ?? 0).toFixed(2)}</p>
             <p><strong>Time Taken:</strong> ${Math.floor(Number(row.timeTaken || 0) / 60)}m</p>
-            <p><strong>Status:</strong> ${row.status || "INCOMPLETE"}</p>
+            <p><strong>Status:</strong> ${escapeHtml(row.status || "INCOMPLETE")}</p>
           </div>
         </body>
       </html>

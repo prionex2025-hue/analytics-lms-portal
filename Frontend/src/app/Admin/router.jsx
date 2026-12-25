@@ -2,7 +2,7 @@ import { Suspense, createElement, lazy, useEffect } from "react";
 import { useDispatch, useSelector } from "react-redux";
 import { Navigate, Outlet, RouterProvider, createBrowserRouter } from "react-router-dom";
 import { injectReducer } from "@/app/store";
-import { fetchCurrentAdmin, logoutAdmin } from "@/features/Admin/adminAuthSlice";
+import { fetchCurrentAdmin, logoutAdmin, adminSessionExpired } from "@/features/Admin/adminAuthSlice";
 import AdminLoginPage from "@/pages/Admin/LoginPage";
 import { ADMIN_PERMISSIONS } from "@/features/Admin/adminPermissions";
 import { isCollegeAdminRole } from "@/features/Admin/adminRole";
@@ -94,10 +94,20 @@ function AdminAuthBootstrap() {
   const dispatch = useDispatch();
   const initialized = useSelector((state) => state.adminAuth.initialized);
   const admin = useSelector((state) => state.adminAuth.admin);
+  const keepLoggedIn = useSelector((state) => state.adminAuth.keepLoggedIn);
   useNoIndexRoute();
 
   useEffect(() => {
     dispatch(fetchCurrentAdmin());
+  }, [dispatch]);
+
+  useEffect(() => {
+    const onExpired = (event) => {
+      if (event?.detail?.scope !== "admin") return;
+      dispatch(adminSessionExpired());
+    };
+    window.addEventListener("lms:session-expired", onExpired);
+    return () => window.removeEventListener("lms:session-expired", onExpired);
   }, [dispatch]);
 
   if (!initialized) {
@@ -107,7 +117,7 @@ function AdminAuthBootstrap() {
   return (
     <>
       <Outlet />
-      <IdleSessionTimeout enabled={Boolean(admin)} onLogout={() => dispatch(logoutAdmin())} />
+      <IdleSessionTimeout enabled={Boolean(admin) && !keepLoggedIn} onLogout={() => dispatch(logoutAdmin())} />
     </>
   );
 }

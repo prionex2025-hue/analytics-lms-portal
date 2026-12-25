@@ -55,6 +55,15 @@ const superAdminSettingsRoutes = require("./routes/SuperAdmin/settings.routes");
 const superAdminHealthRoutes = require("./routes/SuperAdmin/health.routes");
 const superAdminQuestionBankRoutes = require("./routes/SuperAdmin/question-bank.routes");
 const superAdminSubjectsRoutes = require("./routes/SuperAdmin/subjects.routes");
+const { createAcademicRouter } = require("./routes/Academic/academic.routes");
+const { enforceAcademicAccess, enforceAcademicMutationAccess, ACTIONS } = require("./services/tenant-access.service");
+
+const studentTenantGuard = enforceAcademicAccess({ action: ACTIONS.READ, allowReadOnly: true });
+const adminTenantGuard = enforceAcademicMutationAccess();
+
+const superAdminAcademicRoutes = createAcademicRouter({ scope: "super-admin" });
+const adminAcademicRoutes = createAcademicRouter({ scope: "admin" });
+const collegeAdminAcademicRoutes = createAcademicRouter({ scope: "college-admin" });
 const { createResourcesRouter } = require("./modules/resources/routes/resources.routes");
 const { recordApiMetric } = require("./services/api-metrics.service");
 const { createRateLimiter, authKeyByIp } = require("./middleware/rate-limit");
@@ -325,6 +334,7 @@ const buildCoreHealthSnapshot = async () => {
     // latencies, versions or error text (super admins get detail via
     // /api/super-admin/system/health).
     body: {
+      release: process.env.RELEASE_SHA || "development",
       status: !ready ? "unavailable" : degraded ? "degraded" : "ok",
       checks: { mongodb, redis },
       uptime: Math.floor(process.uptime()),
@@ -350,7 +360,10 @@ const enforceTrustedOriginForUnsafeMethods = (req, res, next) => {
   }
 
   const requestOrigin = req.get("origin") || getOriginFromReferer(req.get("referer"));
-  if (!requestOrigin || allowedOrigins.includes(requestOrigin)) {
+  const cookieRequest = Boolean(req.headers.cookie);
+  const invalidReferer = !req.get("origin") && req.get("referer") && !requestOrigin;
+  if (allowedOrigins.includes(requestOrigin) ||
+      (!requestOrigin && !invalidReferer && (!cookieRequest || env.nodeEnv !== "production"))) {
     return next();
   }
 
@@ -447,6 +460,11 @@ app.use(express.json({ limit: env.requestBodyLimit }));
 app.use(express.urlencoded({ extended: true, limit: env.requestBodyLimit }));
 app.use(cookieParser());
 app.use(enforceTrustedOriginForUnsafeMethods);
+// Shared browsers must never reuse an authenticated response across writes or accounts.
+app.use("/api", (_req, res, next) => {
+  res.setHeader("Cache-Control", "private, no-store");
+  next();
+});
 app.use(createResponseCacheInvalidationHook());
 
 app.use((req, res, next) => {
@@ -544,128 +562,65 @@ app.use("/api/college-admin/auth", adminAuthRoutes);
 app.use("/api/super-admin/auth", superAdminAuthRoutes);
 app.use("/api/superadmin/auth", superAdminAuthRoutes);
 
-app.use((req, res, next) => {
-  if (req.method !== "GET") {
-    return next();
-  }
-
-  if (
-    req.path.startsWith("/api/tests/") ||
-    req.path.startsWith("/api/attempts/") ||
-    req.path.startsWith("/api/results/") ||
-    req.path.startsWith("/api/submission/") ||
-    isLiveMonitoringRequest(req) ||
-    isReportDownloadRequest(req)
-  ) {
-    res.setHeader("Cache-Control", "no-store");
-    return next();
-  }
-
-  const cacheablePrefixes = [
-    "/api/dashboard",
-    "/api/leaderboard",
-    "/api/events",
-    "/api/reports",
-    "/api/admin/dashboard",
-    "/api/admin/reports",
-    "/api/admin/analytics",
-    "/api/admin/settings",
-    "/api/admin/tests",
-    "/api/admin/question-bank",
-    "/api/admin/questions",
-    "/api/admin/subjects",
-    "/api/admin/students",
-    "/api/admin/departments",
-    "/api/admin/batches",
-    "/api/admin/events",
-    "/api/admin/admins",
-    "/api/college-admin/dashboard",
-    "/api/college-admin/reports",
-    "/api/college-admin/analytics",
-    "/api/college-admin/settings",
-    "/api/college-admin/tests",
-    "/api/college-admin/question-bank",
-    "/api/college-admin/questions",
-    "/api/college-admin/subjects",
-    "/api/college-admin/students",
-    "/api/college-admin/departments",
-    "/api/college-admin/batches",
-    "/api/college-admin/events",
-    "/api/college-admin/admins",
-    "/api/super-admin/dashboard",
-    "/api/super-admin/system-admins",
-    "/api/super-admin/system-administrators",
-    "/api/super-admin/analytics",
-    "/api/superadmin/dashboard",
-    "/api/superadmin/system-admins",
-    "/api/superadmin/system-administrators",
-    "/api/superadmin/analytics",
-  ];
-
-  if (cacheablePrefixes.some((prefix) => req.path.startsWith(prefix))) {
-    res.setHeader("Cache-Control", "private, max-age=15, stale-while-revalidate=30");
-  }
-
-  return next();
-});
-
-app.use("/api/dashboard", studentDashboardRoutes);
+app.use("/api/dashboard", authenticateStudent, studentTenantGuard, studentDashboardRoutes);
 app.use("/api/tests", studentTestsRoutes);
 app.use("/api", studentTestsCompatRoutes);
-app.use("/api/events", studentEventsRoutes);
-app.use("/api/reports", studentReportsRoutes);
-app.use("/api/leaderboard", studentLeaderboardRoutes);
-app.use("/api/profile", studentProfileRoutes);
-app.use("/api/students/me", studentMeRoutes);
-app.use("/api/resources", authenticateStudent, studentResourcesRoutes);
+app.use("/api/events", authenticateStudent, studentTenantGuard, studentEventsRoutes);
+app.use("/api/reports", authenticateStudent, studentTenantGuard, studentReportsRoutes);
+app.use("/api/leaderboard", authenticateStudent, studentTenantGuard, studentLeaderboardRoutes);
+app.use("/api/profile", authenticateStudent, studentTenantGuard, studentProfileRoutes);
+app.use("/api/students/me", authenticateStudent, studentTenantGuard, studentMeRoutes);
+app.use("/api/resources", authenticateStudent, studentTenantGuard, studentResourcesRoutes);
 
-app.use("/api/admin/dashboard", authenticateAdmin, adminDashboardRoutes);
-app.use("/api/admin/tests", authenticateAdmin, adminTestsRoutes);
-app.use("/api/admin/question-bank", authenticateAdmin, adminQuestionBankRoutes);
-app.use("/api/admin/questions", authenticateAdmin, adminQuestionBankRoutes);
-app.use("/api/admin/subjects", authenticateAdmin, adminSubjectsRoutes);
-app.use("/api/admin/students", authenticateAdmin, adminStudentsRoutes);
-app.use("/api/admin/departments", authenticateAdmin, adminDepartmentsRoutes);
-app.use("/api/admin/batches", authenticateAdmin, adminBatchesRoutes);
-app.use("/api/admin/events", authenticateAdmin, adminEventsRoutes);
-app.use("/api/admin/reports", authenticateAdmin, bindReportWorkspace(REPORT_WORKSPACE.CURRENT), adminReportsRoutes);
+app.use("/api/admin/dashboard", authenticateAdmin, adminTenantGuard, adminDashboardRoutes);
+app.use("/api/admin/tests", authenticateAdmin, adminTenantGuard, adminTestsRoutes);
+app.use("/api/admin/question-bank", authenticateAdmin, adminTenantGuard, adminQuestionBankRoutes);
+app.use("/api/admin/questions", authenticateAdmin, adminTenantGuard, adminQuestionBankRoutes);
+app.use("/api/admin/subjects", authenticateAdmin, adminTenantGuard, adminSubjectsRoutes);
+app.use("/api/admin/students", authenticateAdmin, adminTenantGuard, adminStudentsRoutes);
+app.use("/api/admin/departments", authenticateAdmin, adminTenantGuard, adminDepartmentsRoutes);
+app.use("/api/admin/batches", authenticateAdmin, adminTenantGuard, adminBatchesRoutes);
+app.use("/api/admin/events", authenticateAdmin, adminTenantGuard, adminEventsRoutes);
+app.use("/api/admin/reports", authenticateAdmin, adminTenantGuard, bindReportWorkspace(REPORT_WORKSPACE.CURRENT), adminReportsRoutes);
 app.use(
   "/api/admin/passout-reports",
   authenticateAdmin,
   bindReportWorkspace(REPORT_WORKSPACE.PASSOUT),
   adminReportsRoutes
 );
-app.use("/api/admin/jobs", authenticateAdmin, adminJobsRoutes);
-app.use("/api/admin/passout", authenticateAdmin, adminPassoutRoutes);
-app.use("/api/admin/search", authenticateAdmin, adminSearchRoutes);
-app.use("/api/admin/settings", authenticateAdmin, adminSettingsRoutes);
-app.use("/api/admin/admins", authenticateAdmin, adminAdminsRoutes);
-app.use("/api/admin/analytics", authenticateAdmin, adminAnalyticsRoutes);
-app.use("/api/admin/resources", authenticateAdmin, adminResourcesRoutes);
+app.use("/api/admin/jobs", authenticateAdmin, adminTenantGuard, adminJobsRoutes);
+app.use("/api/admin/passout", authenticateAdmin, adminTenantGuard, adminPassoutRoutes);
+app.use("/api/admin/search", authenticateAdmin, adminTenantGuard, adminSearchRoutes);
+app.use("/api/admin/settings", authenticateAdmin, adminTenantGuard, adminSettingsRoutes);
+app.use("/api/admin/admins", authenticateAdmin, adminTenantGuard, adminAdminsRoutes);
+app.use("/api/admin/analytics", authenticateAdmin, adminTenantGuard, adminAnalyticsRoutes);
+app.use("/api/admin/resources", authenticateAdmin, adminTenantGuard, adminResourcesRoutes);
+app.use("/api/admin/academic", adminAcademicRoutes);
 
-app.use("/api/college-admin/dashboard", authenticateCollegeAdmin, adminDashboardRoutes);
-app.use("/api/college-admin/tests", authenticateCollegeAdmin, adminTestsRoutes);
-app.use("/api/college-admin/question-bank", authenticateCollegeAdmin, adminQuestionBankRoutes);
-app.use("/api/college-admin/questions", authenticateCollegeAdmin, adminQuestionBankRoutes);
-app.use("/api/college-admin/subjects", authenticateCollegeAdmin, adminSubjectsRoutes);
-app.use("/api/college-admin/students", authenticateCollegeAdmin, adminStudentsRoutes);
-app.use("/api/college-admin/departments", authenticateCollegeAdmin, adminDepartmentsRoutes);
-app.use("/api/college-admin/batches", authenticateCollegeAdmin, adminBatchesRoutes);
-app.use("/api/college-admin/events", authenticateCollegeAdmin, adminEventsRoutes);
-app.use("/api/college-admin/reports", authenticateCollegeAdmin, bindReportWorkspace(REPORT_WORKSPACE.CURRENT), adminReportsRoutes);
+app.use("/api/college-admin/dashboard", authenticateCollegeAdmin, adminTenantGuard, adminDashboardRoutes);
+app.use("/api/college-admin/tests", authenticateCollegeAdmin, adminTenantGuard, adminTestsRoutes);
+app.use("/api/college-admin/question-bank", authenticateCollegeAdmin, adminTenantGuard, adminQuestionBankRoutes);
+app.use("/api/college-admin/questions", authenticateCollegeAdmin, adminTenantGuard, adminQuestionBankRoutes);
+app.use("/api/college-admin/subjects", authenticateCollegeAdmin, adminTenantGuard, adminSubjectsRoutes);
+app.use("/api/college-admin/students", authenticateCollegeAdmin, adminTenantGuard, adminStudentsRoutes);
+app.use("/api/college-admin/departments", authenticateCollegeAdmin, adminTenantGuard, adminDepartmentsRoutes);
+app.use("/api/college-admin/batches", authenticateCollegeAdmin, adminTenantGuard, adminBatchesRoutes);
+app.use("/api/college-admin/events", authenticateCollegeAdmin, adminTenantGuard, adminEventsRoutes);
+app.use("/api/college-admin/reports", authenticateCollegeAdmin, adminTenantGuard, bindReportWorkspace(REPORT_WORKSPACE.CURRENT), adminReportsRoutes);
 app.use(
   "/api/college-admin/passout-reports",
   authenticateCollegeAdmin,
   bindReportWorkspace(REPORT_WORKSPACE.PASSOUT),
   adminReportsRoutes
 );
-app.use("/api/college-admin/jobs", authenticateCollegeAdmin, adminJobsRoutes);
-app.use("/api/college-admin/passout", authenticateCollegeAdmin, adminPassoutRoutes);
-app.use("/api/college-admin/search", authenticateCollegeAdmin, adminSearchRoutes);
-app.use("/api/college-admin/settings", authenticateCollegeAdmin, adminSettingsRoutes);
-app.use("/api/college-admin/admins", authenticateCollegeAdmin, adminAdminsRoutes);
-app.use("/api/college-admin/analytics", authenticateCollegeAdmin, adminAnalyticsRoutes);
-app.use("/api/college-admin/resources", authenticateCollegeAdmin, collegeAdminResourcesRoutes);
+app.use("/api/college-admin/jobs", authenticateCollegeAdmin, adminTenantGuard, adminJobsRoutes);
+app.use("/api/college-admin/passout", authenticateCollegeAdmin, adminTenantGuard, adminPassoutRoutes);
+app.use("/api/college-admin/search", authenticateCollegeAdmin, adminTenantGuard, adminSearchRoutes);
+app.use("/api/college-admin/settings", authenticateCollegeAdmin, adminTenantGuard, adminSettingsRoutes);
+app.use("/api/college-admin/admins", authenticateCollegeAdmin, adminTenantGuard, adminAdminsRoutes);
+app.use("/api/college-admin/analytics", authenticateCollegeAdmin, adminTenantGuard, adminAnalyticsRoutes);
+app.use("/api/college-admin/resources", authenticateCollegeAdmin, adminTenantGuard, collegeAdminResourcesRoutes);
+app.use("/api/college-admin/academic", collegeAdminAcademicRoutes);
 
 app.use("/api/super-admin/dashboard", superAdminDashboardRoutes);
 app.use("/api/super-admin/system-admins", superAdminSystemAdminsRoutes);
@@ -692,6 +647,7 @@ app.use("/api/super-admin/question-bank", superAdminQuestionBankRoutes);
 app.use("/api/super-admin/questions", superAdminQuestionBankRoutes);
 app.use("/api/super-admin/subjects", superAdminSubjectsRoutes);
 app.use("/api/super-admin/resources", authenticateSuperAdmin, superAdminResourcesRoutes);
+app.use("/api/super-admin/academic", superAdminAcademicRoutes);
 
 // Endpoint aliases for clients that use /superadmin instead of /super-admin.
 app.use("/api/superadmin/auth", superAdminAuthRoutes);
@@ -714,6 +670,7 @@ app.use(
 app.use("/api/superadmin/analytics", superAdminAnalyticsRoutes);
  
 app.use("/api/superadmin/settings", superAdminSettingsRoutes);
+app.use("/api/superadmin/academic", superAdminAcademicRoutes);
 app.use("/api/superadmin/system", superAdminHealthRoutes);
 app.use("/api/superadmin/question-bank", superAdminQuestionBankRoutes);
 app.use("/api/superadmin/questions", superAdminQuestionBankRoutes);

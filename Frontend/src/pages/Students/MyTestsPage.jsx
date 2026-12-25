@@ -39,7 +39,7 @@ export default function MyTestsPage() {
     }
 
     if (test?.submissionId && !test?.canTryAgain) {
-      navigate(`/test/${test.submissionId}`);
+      navigate(`/submission/${test.submissionId}`);
       return;
     }
 
@@ -68,7 +68,14 @@ export default function MyTestsPage() {
                       <StatusBadge tone="success" icon={CheckCircle2}>Completed</StatusBadge>
                     ) : (
                       <StatusBadge tone="info" icon={Timer} className="tabular-nums">
-                        {`${Math.max(0, Math.round((new Date(test.endsAt).getTime() - nowMs) / 60000))} min left`}
+                        {(() => {
+                          // Count down the attempt's own deadline (extended-time
+                          // attempts can outlive the test window's `endsAt`).
+                          const deadline = test?.attemptExpiresAt || test?.attempt_expires_at || test?.endsAt || test?.endTime;
+                          if (!deadline) return "--";
+                          const minutes = Math.max(0, Math.round((new Date(deadline).getTime() - nowMs) / 60000));
+                          return `${minutes} min left`;
+                        })()}
                       </StatusBadge>
                     )}
                   </div>

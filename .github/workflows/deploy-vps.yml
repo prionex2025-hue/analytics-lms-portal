@@ -7,14 +7,11 @@ on:
     types: [completed]
     branches: [main]
 
-  # Manual dispatch normally redeploys a previously deployed release tag.
-  # If no release tag exists yet, release/latest bootstraps from origin/main.
   workflow_dispatch:
     inputs:
       ref:
-        description: "Previously deployed release tag (release/latest or release/<timestamp>). If no release tag exists yet, release/latest bootstraps the first deploy from origin/main. New main commits otherwise deploy only after successful CI."
-        required: false
-        default: "release/latest"
+        description: "Previously deployed release/YYYYMMDDTHHMMSSZ tag"
+        required: true
 
 # A deploy must never race another deploy/rollback.
 concurrency:
@@ -23,6 +20,7 @@ concurrency:
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
   deploy:
@@ -78,59 +76,30 @@ jobs:
             git fetch origin "$REF"
 
           else
-            REF="${REF_INPUT:-release/latest}"
-
-            echo "Manual deployment requested."
-            echo "Requested ref: ${REF}"
-
-            if ! printf '%s' "$REF" | grep -qE '^release/(latest|[0-9]{8}T[0-9]{6}Z)$'; then
-              echo "::error::Manual deploys must use a previously deployed release tag (release/latest or release/<timestamp>). New commits deploy only after successful main CI."
-              exit 1
-            fi
-
-            # Release tags are created only by a successful deploy, so the first
-            # manual deploy has no release/latest tag yet.
-            git fetch origin --tags --force
-            if [ "$REF" = "release/latest" ] && ! git rev-parse --verify "${REF}^{commit}" >/dev/null 2>&1; then
-              echo "No release/latest tag exists yet."
-              echo "Bootstrapping the first production deployment from origin/main."
-              git fetch origin main --force
-              REF="origin/main"
-            fi
+            REF="$REF_INPUT"
+            [[ "$REF" =~ ^release/[0-9]{8}T[0-9]{6}Z$ ]]
           fi
-
-          # Only allow safe Git ref characters.
-          if ! printf '%s' "$REF" | grep -qE '^[A-Za-z0-9._/-]+$'; then
-            echo "::error::Invalid ref (only alphanumeric, . _ / - allowed): $REF"
-            exit 1
+          SHA="$(git rev-parse --verify "${REF}^{commit}")"
+          if [ -n "${CI_SHA:-}" ]; then
+            test "$(git rev-parse origin/main)" = "$SHA"
           fi
-
-          # Resolve the requested ref to an actual commit.
-          if ! SHA="$(git rev-parse --verify "${REF}^{commit}" 2>/dev/null)"; then
-            echo "::error::Could not resolve deploy ref: ${REF}"
-            if [ "$REF" = "release/latest" ]; then
-              echo "::error::No release/latest tag is available. Push the intended commit to main and let successful CI deploy it, then retry the manual workflow."
-            fi
-            exit 1
-          fi
-
-          if [ -z "$SHA" ]; then
-            echo "::error::Could not resolve deploy ref: ${REF}"
-            exit 1
-          fi
-
-          echo "Deploying:"
-          echo "  Ref: ${REF}"
-          echo "  SHA: ${SHA}"
-
           echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
 
       # ------------------------------------------------------------
       # 3. Configure SSH
       # ------------------------------------------------------------
+      - name: Require successful main push CI for this exact SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.ref.outputs.sha }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$SHA&status=success" --jq '.workflow_runs[0].head_sha')" = "$SHA"
+
       - name: Configure SSH
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
           VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
 
         run: |
@@ -142,7 +111,9 @@ jobs:
 
           chmod 600 ~/.ssh/lms_key
 
-          ssh-keyscan -T 20 -H "$VPS_HOST" >> ~/.ssh/known_hosts
+          test -n "$VPS_KNOWN_HOSTS"
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/lms_hosts
+          ssh-keygen -F "$VPS_HOST" -f ~/.ssh/lms_hosts >/dev/null
 
       # ------------------------------------------------------------
       # 4. Deploy to VPS
@@ -154,7 +125,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          ssh -i ~/.ssh/lms_key \
+          ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/lms_hosts -o BatchMode=yes -i ~/.ssh/lms_key \
             "${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}" \
             "DEPLOY_SHA='$DEPLOY_SHA' APP_URL='$APP_URL' bash -s" << 'EOF'
 
@@ -189,7 +160,11 @@ jobs:
           echo "${DEPLOY_SHA}"
           echo "=========================================="
 
+          test -z "$(git status --porcelain --untracked-files=no)"
+          echo "Previous SHA $(git rev-parse HEAD)"
           git checkout --detach "$DEPLOY_SHA"
+          export RELEASE_SHA="$DEPLOY_SHA"
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
 
           echo "Current deployed commit:"
           git rev-parse HEAD
@@ -204,23 +179,13 @@ jobs:
           echo "Starting Docker stack..."
           echo "=========================================="
 
-          docker compose $CF up -d
+          docker compose $CF up -d --wait --wait-timeout 240
+          for api in api1 api2 api3; do
+            test "$(docker compose $CF exec -T "$api" printenv RELEASE_SHA)" = "$RELEASE_SHA"
+          done
 
           echo "=========================================="
-          echo "Running database migrations..."
-          echo "=========================================="
-
-          docker compose $CF exec -T api1 npm run db:migrate:objectid-ids
-
-          docker compose $CF exec -T api1 npm run db:migrate:admin-access-profiles
-
-          docker compose $CF exec -T api1 npm run db:migrate:refresh-token-hashes
-
-          docker compose $CF exec -T api1 npm run db:migrate:violations
-
-          docker compose $CF exec -T api1 npm run db:create-indexes
-
-          echo "=========================================="
+          # Run approved migrations independently of deployment.
           echo "Running production readiness check..."
           echo "=========================================="
 
@@ -235,7 +200,7 @@ jobs:
           for i in $(seq 1 30); do
             echo "Health check attempt ${i}/30..."
 
-            if curl -fsS "${APP_URL}/api/ready" > /dev/null 2>&1; then
+            if curl -fsS --max-time 8 "${APP_URL}/api/ready" | grep -Fq "$RELEASE_SHA"; then
               READY=1
               break
             fi
@@ -253,102 +218,20 @@ jobs:
             docker compose $CF ps
 
             echo "=========================================="
-            echo "API logs:"
-            echo "=========================================="
-
-            docker compose $CF logs --tail=100 api1 || true
-
             exit 1
           fi
 
           echo "API is ready."
 
           echo "=========================================="
-          echo "Cleaning unused Docker images..."
-          echo "=========================================="
-
-          # Keep the disk from filling up with old image layers.
-          docker image prune -f > /dev/null
-
-          echo "=========================================="
-          echo "Deployment completed successfully."
-          echo "Commit: ${DEPLOY_SHA}"
-          echo "=========================================="
-
           EOF
 
-      # ------------------------------------------------------------
-      # 4b. Capture diagnostics when the deploy itself fails
-      # ------------------------------------------------------------
-      # `docker compose up -d` failing (e.g. "dependency api2 failed to start")
-      # otherwise leaves zero evidence: this step preserves container states,
-      # health, and recent logs so the next run can be diagnosed.
-      - name: Collect failure diagnostics
-        if: failure()
-        run: |
-          set -euo pipefail
-
-          ssh -i ~/.ssh/lms_key \
-            "${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}" \
-            "APP_URL='$APP_URL' bash -s" << 'EOF'
-
-          set -euo pipefail
-
-          cd "${{ secrets.VPS_PATH }}"
-
-          CF="--env-file Backend/.env.production -f docker-compose.production.yml"
-
-          echo "=========================================="
-          echo "Container status:"
-          echo "=========================================="
-          docker compose $CF ps || true
-
-          for service in api1 api2 api3 mongo-init mongo redis frontend; do
-            echo "=========================================="
-            echo "Logs: ${service} (last 200 lines)"
-            echo "=========================================="
-            docker compose $CF logs --tail=200 "$service" || true
-          done
-
-          echo "=========================================="
-          echo "Unhealthy container inspection:"
-          echo "=========================================="
-          for container in $(docker compose $CF ps -q || true); do
-            health="$(docker inspect --format '{{.Name}} {{.State.Health.Status}} {{.State.ExitCode}}' "$container" 2>/dev/null || true)"
-            echo "$health"
-            if printf '%s' "$health" | grep -q unhealthy; then
-              docker inspect --format '{{json .State.Health}}' "$container" 2>/dev/null || true
-            fi
-          done
-
-          EOF
-
-      # ------------------------------------------------------------
-      # 5. Tag successful deployment
-      # ------------------------------------------------------------
-      - name: Tag release
+      - name: Record release
         env:
           DEPLOY_SHA: ${{ steps.ref.outputs.sha }}
-
         run: |
           set -euo pipefail
-
-          RELEASE_TAG="release/$(date -u +%Y%m%dT%H%M%SZ)"
-
-          echo "Creating release tag:"
-          echo "${RELEASE_TAG}"
-
-          git tag -f "$RELEASE_TAG" "$DEPLOY_SHA"
-
-          git tag -f release/latest "$DEPLOY_SHA"
-
-          git push origin \
-            "refs/tags/$RELEASE_TAG" \
-            "refs/tags/release/latest" \
-            --force
-
-          echo "=========================================="
-          echo "Release tagged successfully."
-          echo "Commit: ${DEPLOY_SHA}"
-          echo "Tag: ${RELEASE_TAG}"
-          echo "=========================================="
+          tag="release/$(date -u +%Y%m%dT%H%M%SZ)"
+          git tag "$tag" "$DEPLOY_SHA"
+          git push origin "refs/tags/$tag"
+          echo "Deployed $DEPLOY_SHA as $tag" >> "$GITHUB_STEP_SUMMARY"

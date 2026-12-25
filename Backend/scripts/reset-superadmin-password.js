@@ -14,7 +14,7 @@ const run = async (argv = process.argv.slice(2), { db = dbClient } = {}) => {
     throw new Error("Usage: npm run reset -- --email=\"owner@prionex.com\"");
   }
 
-  const { superAdmin, temporaryPassword } = await resetSuperAdminPasswordByEmail({
+  const { superAdmin } = await resetSuperAdminPasswordByEmail({
     db,
     email,
   });
@@ -22,7 +22,6 @@ const run = async (argv = process.argv.slice(2), { db = dbClient } = {}) => {
   return {
     message: "SuperAdmin password reset successfully.",
     superAdmin: toPublicSuperAdmin(superAdmin),
-    temporaryPassword,
   };
 };
 
@@ -31,7 +30,7 @@ if (require.main === module) {
     .then(async (result) => {
       console.log(result.message);
       console.log(`Email: ${result.superAdmin.email}`);
-      console.log(`Temporary password: ${result.temporaryPassword}`);
+      console.log("Use the email password reset flow to set a new password.");
       await dbClient.$disconnect();
     })
     .catch(async (error) => {

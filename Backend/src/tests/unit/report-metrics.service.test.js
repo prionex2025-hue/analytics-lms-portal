@@ -64,19 +64,22 @@ describe("report metrics — evaluation rule", () => {
 
   it("normalizes unknown rules to BEST_ATTEMPT", () => {
     expect(normalizeEvaluationRule("nonsense")).toBe(EVALUATION_RULE.BEST_ATTEMPT);
-    expect(normalizeEvaluationRule("latest-attempt")).toBe(EVALUATION_RULE.LATEST_ATTEMPT);
+    // The canonical stored enum is LAST_ATTEMPT (attempt-evaluation.service);
+    // it must round-trip instead of silently downgrading to BEST_ATTEMPT.
+    expect(normalizeEvaluationRule("LAST_ATTEMPT")).toBe("LAST_ATTEMPT");
+    expect(normalizeEvaluationRule("last-attempt")).toBe("LAST_ATTEMPT");
   });
 
   it("selects the representative score per rule", () => {
     expect(resolveAttemptScore(attempts, "BEST_ATTEMPT")).toBe(80);
-    expect(resolveAttemptScore(attempts, "LATEST_ATTEMPT")).toBe(60);
+    expect(resolveAttemptScore(attempts, "LAST_ATTEMPT")).toBe(60);
     expect(resolveAttemptScore(attempts, "FIRST_ATTEMPT")).toBe(40);
     expect(resolveAttemptScore(attempts, "AVERAGE")).toBe(60);
   });
 
   it("is order-independent because it sorts by date", () => {
     const shuffled = [attempts[2], attempts[0], attempts[1]];
-    expect(resolveAttemptScore(shuffled, "LATEST_ATTEMPT")).toBe(60);
+    expect(resolveAttemptScore(shuffled, "LAST_ATTEMPT")).toBe(60);
   });
 
   it("returns null when no attempt has a score", () => {

@@ -218,7 +218,7 @@ export default function TestEnvironmentPage() {
     }
 
     try {
-      await flushPendingSaves();
+      if ((await flushPendingSaves()) === false) throw new Error("Answers are still waiting to sync");
       const submissionResponse = await dispatch(submitAttempt({ attempt_id, test_id, reason })).unwrap();
       retryDelayRef.current = 1500;
 
@@ -271,7 +271,7 @@ export default function TestEnvironmentPage() {
     }
     advanceLockRef.current = true;
     try {
-      await flushPendingSaves();
+      if ((await flushPendingSaves()) === false) throw new Error("Answers are still waiting to sync");
       const result = await dispatch(
         advanceModule({ attempt_id, test_id, fromModuleKey: current_module?.key })
       ).unwrap();

@@ -1,4 +1,5 @@
 const models = require("../models");
+const crypto = require("crypto");
 const { ApiError } = require("../utils/http");
 const { validateDocument, validateDocuments } = require("./model-validation.service");
 const {
@@ -38,14 +39,12 @@ function normalizeCorrectAnswer(answer, type) {
   return normalized;
 }
 
+// Fingerprint hash. Must stay byte-identical across every copy of this helper
+// (question.schema.js, clone.service.js, Admin/SuperAdmin tests controllers,
+// duplicate-detection.service.js): the writers and the duplicate matcher have
+// to agree on the stored `question.fingerprint` format.
 function hashString(str) {
-  let hash = 0;
-  for (let i = 0; i < str.length; i++) {
-    const char = str.charCodeAt(i);
-    hash = ((hash << 5) - hash) + char;
-    hash = hash & hash;
-  }
-  return Math.abs(hash).toString(36);
+  return crypto.createHash("sha256").update(String(str), "utf8").digest("hex");
 }
 
 function generateQuestionFingerprint(doc) {

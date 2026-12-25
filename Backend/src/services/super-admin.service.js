@@ -327,7 +327,6 @@ const resetSuperAdminPasswordByEmail = async ({
 
   return {
     superAdmin,
-    temporaryPassword,
   };
 };
 

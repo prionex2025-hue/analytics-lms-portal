@@ -1,11 +1,12 @@
 import { useState } from "react";
-import { BarChart3, Eye, EyeOff, FileCheck2, LifeBuoy, Loader2, Lock, ShieldCheck, User, Users } from "lucide-react";
+import { BarChart3, Building2, Eye, EyeOff, FileCheck2, GraduationCap, LifeBuoy, Loader2, Lock, ShieldCheck, User } from "lucide-react";
 import { useDispatch, useSelector } from "react-redux";
-import { Link, Navigate } from "react-router-dom";
+import { Link, Navigate, useLocation } from "react-router-dom";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { loginAdmin, logoutAdmin } from "@/features/Admin/adminAuthSlice";
+import { loginCollegeAdmin, logoutCollegeAdmin } from "@/features/CollegeAdmin/collegeAdminAuthSlice";
 import { isAdminRole, isCollegeAdminRole, normalizeAdminRole } from "@/features/Admin/adminRole";
 import { useSeo } from "@/hooks/useSeo";
 import { LOGIN_SEO } from "@/lib/seoMetadata";
@@ -14,20 +15,26 @@ import AuthSplitLayout from "@/components/common/AuthSplitLayout";
 import { openSupportMail } from "@/lib/supportMail";
 
 const HIGHLIGHTS = [
+  { icon: Building2, title: "One sign-in, the right workspace", text: "Use the same credentials for admin and college-admin access." },
   { icon: FileCheck2, title: "Tests end to end", text: "Build, schedule, and monitor tests for your department." },
-  { icon: Users, title: "Students and batches", text: "Manage accounts, batches, and bulk imports in one place." },
   { icon: BarChart3, title: "Actionable reports", text: "Scores, integrity flags, and trends per test and student." },
 ];
 
 export default function AdminLoginPage() {
-  useSeo(LOGIN_SEO.admin);
+  const location = useLocation();
+  const isCollegeAdminRoute = location.pathname.startsWith("/college-admin");
+  const loginAction = isCollegeAdminRoute ? loginCollegeAdmin : loginAdmin;
+  const logoutAction = isCollegeAdminRoute ? logoutCollegeAdmin : logoutAdmin;
+  const forgotPasswordPath = isCollegeAdminRoute ? "/college-admin/forgot-password" : "/admin/forgot-password";
+  const authState = useSelector((state) => (isCollegeAdminRoute ? state.collegeAdminAuth : state.adminAuth));
+  useSeo(isCollegeAdminRoute ? LOGIN_SEO.collegeAdmin : LOGIN_SEO.admin);
 
   const dispatch = useDispatch();
-  const { admin, loading, error } = useSelector((state) => state.adminAuth);
+  const { admin, loading, error } = authState;
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
-  const [rememberAdmin, setRememberAdmin] = useState(false);
+  const [rememberMe, setRememberMe] = useState(false);
   const [localError, setLocalError] = useState("");
 
   if (admin && isCollegeAdminRole(admin.role)) {
@@ -47,15 +54,15 @@ export default function AdminLoginPage() {
       return;
     }
 
-    const result = await dispatch(loginAdmin({ email: normalizedEmail, password, keepLoggedIn: rememberAdmin }));
+    const result = await dispatch(loginAction({ email: normalizedEmail, password, keepLoggedIn: rememberMe }));
 
-    if (loginAdmin.rejected.match(result)) {
+    if (loginAction.rejected.match(result)) {
       setLocalError(result.error?.message || "Unable to sign in. Please try again.");
       return;
     }
 
-    if (loginAdmin.fulfilled.match(result)) {
-      const role = normalizeAdminRole(result.payload?.role);
+    if (loginAction.fulfilled.match(result)) {
+      const role = normalizeAdminRole(result.payload?.admin?.role);
       if (isCollegeAdminRole(role)) {
         window.location.replace("/college-admin/dashboard");
         return;
@@ -65,7 +72,7 @@ export default function AdminLoginPage() {
         return;
       }
 
-      await dispatch(logoutAdmin());
+      await dispatch(logoutAction());
       setLocalError("This account is not mapped to a supported admin portal.");
     }
   };
@@ -73,13 +80,13 @@ export default function AdminLoginPage() {
   return (
     <AuthSplitLayout
       headline="Lead your campus with clarity."
-      subline="Monitor students, assessments, and insights with centralized controls designed for your college administrators."
+      subline="Sign in once and we’ll take you to the admin workspace assigned to your role."
       highlights={HIGHLIGHTS}
-      footnote="Admin Portal"
-      badgeIcon={ShieldCheck}
-      badgeLabel="Admin Portal"
+      footnote="Admin & College Admin Portal"
+      badgeIcon={isCollegeAdminRoute ? GraduationCap : ShieldCheck}
+      badgeLabel="Admin & College Admin Portal"
       title="Welcome Back"
-      description="Please enter your credentials to access your admin workspace."
+      description="Enter your credentials to access your assigned workspace."
       footer={
         <p className="mt-8 flex items-center gap-1.5 text-sm text-text-secondary">
           <LifeBuoy className="size-4" aria-hidden="true" />
@@ -88,10 +95,10 @@ export default function AdminLoginPage() {
             type="button"
             onClick={() =>
               openSupportMail({
-                category: "Admin login support",
-                subject: "LMS Admin Login Help",
+                category: "Admin portal login support",
+                subject: "LMS Admin Portal Login Help",
                 message: "Please describe the problem you are facing while signing in.",
-                reporter: { role: "Admin", email: email.trim() || undefined },
+                reporter: { role: "Admin or College Admin", email: email.trim() || undefined },
               })
             }
             className="rounded font-medium text-primary outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
@@ -103,7 +110,7 @@ export default function AdminLoginPage() {
     >
       <form method="post" onSubmit={onSubmit} className="mt-8 space-y-5" noValidate>
         <div>
-          <label htmlFor="admin-login-email" className="mb-1.5 block text-sm font-medium text-text-primary">Admin Email</label>
+            <label htmlFor="admin-login-email" className="mb-1.5 block text-sm font-medium text-text-primary">Email</label>
           <div className="relative">
             <User className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-text-secondary" aria-hidden="true" />
             <Input
@@ -123,7 +130,7 @@ export default function AdminLoginPage() {
         <div>
           <div className="mb-1.5 flex items-center justify-between">
             <label htmlFor="admin-login-password" className="text-sm font-medium text-text-primary">Password</label>
-            <Link to="/admin/forgot-password" className="rounded text-sm font-medium text-primary outline-none hover:text-primary-dark hover:underline focus-visible:ring-3 focus-visible:ring-ring/50">
+            <Link to={forgotPasswordPath} className="rounded text-sm font-medium text-primary outline-none hover:text-primary-dark hover:underline focus-visible:ring-3 focus-visible:ring-ring/50">
               Forgot Password?
             </Link>
           </div>
@@ -152,7 +159,7 @@ export default function AdminLoginPage() {
         </div>
 
         <label className="flex cursor-pointer items-center gap-2.5 text-sm text-text-secondary">
-          <Checkbox checked={rememberAdmin} onCheckedChange={(checked) => setRememberAdmin(Boolean(checked))} />
+          <Checkbox checked={rememberMe} onCheckedChange={(checked) => setRememberMe(Boolean(checked))} />
           Keep me logged in for 30 days
         </label>
 
@@ -164,7 +171,7 @@ export default function AdminLoginPage() {
 
         <Button type="submit" className="h-11 w-full rounded-lg text-sm font-semibold" disabled={loading}>
           {loading ? <Loader2 className="size-4 animate-spin motion-reduce:animate-none" /> : null}
-          {loading ? "Signing in..." : "Login as Admin"}
+          {loading ? "Signing in..." : "Sign in"}
         </Button>
       </form>
     </AuthSplitLayout>

@@ -88,26 +88,81 @@ const buildStudentAssignmentScope = (student) => {
   }
 
   const assignmentScope = { OR: conditions };
-  if (!Number.isInteger(userYear)) {
-    return assignmentScope;
+  const placement = getAcademicPlacement(student);
+  const academicConditions = [
+    {
+      OR: [
+        { programmeId: null },
+        ...(placement.programmeId ? [{ programmeId: placement.programmeId }] : []),
+      ],
+    },
+    {
+      OR: [
+        { sectionIds: null },
+        { sectionIds: [] },
+        ...(placement.sectionId ? [{ sectionIds: { in: [placement.sectionId] } }] : []),
+      ],
+    },
+  ];
+  if (Number.isInteger(userYear)) {
+    academicConditions.push({
+      OR: [
+        { years: null },
+        { years: [] },
+        { years: { in: [userYear] } },
+      ],
+    });
+  }
+  if (placement.curriculumVersionId) {
+    academicConditions.push({
+      OR: [{ curriculumVersionId: null }, { curriculumVersionId: placement.curriculumVersionId }],
+    });
   }
 
+  return { AND: [assignmentScope, ...academicConditions] };
+};
+
+const getAcademicPlacement = (student) => {
+  const enrollment = student?.primaryEnrollment || student?.currentEnrollment || null;
   return {
-    AND: [
-      {
-        OR: [
-          { years: null },
-          { years: [] },
-          { years: { in: [userYear] } },
-        ],
-      },
-      assignmentScope,
-    ],
+    programmeId: enrollment?.programmeId || student?.programmeId || null,
+    curriculumVersionId: enrollment?.curriculumVersionId || student?.curriculumVersionId || null,
+    sectionId: enrollment?.sectionId || student?.sectionId || null,
+    departmentId: enrollment?.departmentId || student?.departmentId || null,
+    batchId: enrollment?.batchId || student?.batchId || null,
+    termNumber: enrollment?.currentTermNumber || student?.currentTermNumber || null,
   };
+};
+
+const matchesAcademicTargeting = ({ test, student }) => {
+  const targeting = test?.academicTargeting || null;
+  const placement = getAcademicPlacement(student);
+  const same = (a, b) => Boolean(a && b && String(a) === String(b));
+  const includes = (list, value) =>
+    Array.isArray(list) && list.length > 0 && value != null && list.some((item) => same(item, value));
+
+  if (test?.programmeId && !same(test.programmeId, placement.programmeId)) return false;
+  if (test?.curriculumVersionId && !same(test.curriculumVersionId, placement.curriculumVersionId)) return false;
+  if (Array.isArray(test?.sectionIds) && test.sectionIds.length > 0 && !includes(test.sectionIds, placement.sectionId)) {
+    return false;
+  }
+  if (targeting) {
+    if (targeting.programmeIds?.length && !includes(targeting.programmeIds, placement.programmeId)) return false;
+    if (targeting.curriculumVersionIds?.length && !includes(targeting.curriculumVersionIds, placement.curriculumVersionId)) return false;
+    if (targeting.sectionIds?.length && !includes(targeting.sectionIds, placement.sectionId)) return false;
+    if (targeting.terms?.length && placement.termNumber != null && !targeting.terms.map(Number).includes(Number(placement.termNumber))) {
+      return false;
+    }
+    if (targeting.requireEnrollment && !placement.programmeId) return false;
+  }
+  return true;
 };
 
 const isStudentAssignedToTest = ({ test, student, hasBatchAssignment = false }) => {
   if (!isCurrentStudent(student)) {
+    return false;
+  }
+  if (!matchesAcademicTargeting({ test, student })) {
     return false;
   }
 
@@ -160,5 +215,7 @@ module.exports = {
   ASSIGNMENT_METHOD,
   buildStudentAssignmentScope,
   getStudentBatchIds,
+  getAcademicPlacement,
+  matchesAcademicTargeting,
   isStudentAssignedToTest,
 };

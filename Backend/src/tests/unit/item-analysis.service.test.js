@@ -100,6 +100,17 @@ describe("item analysis", () => {
     expect(items[0].flagReasons).toContain("DISTRACTOR_BEATS_KEY");
   });
 
+  it("leaves topDistractor null when every answer is correct", () => {
+    const answers = [
+      answer("s1", "q1", true),
+      answer("s2", "q1", true),
+    ];
+
+    const { items } = computeItemAnalysis({ questions: [question("q1")], submissions, answers });
+    expect(items[0].topDistractor).toBeNull();
+    expect(items[0].flagReasons).not.toContain("DISTRACTOR_BEATS_KEY");
+  });
+
   it("reports median time and marked-for-review rate", () => {
     const answers = [
       answer("s1", "q1", true, { timeSpentSeconds: 10 }),

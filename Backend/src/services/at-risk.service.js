@@ -8,6 +8,7 @@
 
 const { linearSlope } = require("./cohort-trends.service");
 const { PASS_THRESHOLD_PERCENT } = require("../utils/stats");
+const { dedupeByEvaluationRule } = require("./attempt-evaluation.service");
 
 const PASS_MARK = PASS_THRESHOLD_PERCENT;
 
@@ -54,9 +55,36 @@ const computeAtRisk = ({ students = [], passMark = PASS_MARK, minRiskScore = 20 
 
     const scores = attempts.map((attempt) => toFinite(attempt.scorePercent));
     const attemptCount = scores.length;
-    const average = attemptCount ? scores.reduce((sum, value) => sum + value, 0) / attemptCount : null;
-    const assignedTests = Math.max(toFinite(student.assignedTests), attemptCount);
-    const participation = assignedTests > 0 ? (attemptCount / assignedTests) * 100 : null;
+
+    // Official attempts: one per test, chosen by that test's evaluationRule
+    // (the loader attaches `testId` + resolved `evaluationRule`). Averaging all
+    // attempts let a retaker's extra sits dominate their average and ignored
+    // LAST_ATTEMPT tests. Legacy callers passing only { scorePercent, date }
+    // fall back to their raw list.
+    const hasTestKeys = attempts.some((attempt) => attempt?.testId != null);
+    const officialAttempts = hasTestKeys
+      ? dedupeByEvaluationRule(
+          attempts.map((attempt) => ({
+            source: attempt,
+            userId: student.id,
+            testId: attempt.testId,
+            score: toFinite(attempt.scorePercent),
+            submittedAt: attempt.date,
+            evaluationRule: attempt.evaluationRule,
+          })),
+          (row) => row.evaluationRule
+        ).map((row) => row.source)
+      : attempts;
+    const officialScores = officialAttempts.map((attempt) => toFinite(attempt.scorePercent));
+    const officialAttemptCount = officialScores.length;
+    const average = officialAttemptCount
+      ? officialScores.reduce((sum, value) => sum + value, 0) / officialAttemptCount
+      : null;
+    // `assignedTests` counts DISTINCT assigned tests (the loaders pass
+    // scope.testIds.length); retakes must not inflate it to the attempt count.
+    // The official-attempt count is the floor so participation can't exceed 100%.
+    const assignedTests = Math.max(toFinite(student.assignedTests), officialAttemptCount);
+    const participation = assignedTests > 0 ? (officialAttemptCount / assignedTests) * 100 : null;
     const violations = toFinite(student.violations);
     const slope = linearSlope(scores);
 
@@ -68,7 +96,7 @@ const computeAtRisk = ({ students = [], passMark = PASS_MARK, minRiskScore = 20 
       reasons.push({
         code: "FAILING_AVERAGE",
         label: "Average below pass mark",
-        detail: `${average.toFixed(1)}% average across ${attemptCount} attempt${attemptCount === 1 ? "" : "s"}`,
+        detail: `${average.toFixed(1)}% average across ${officialAttemptCount} attempt${officialAttemptCount === 1 ? "" : "s"}`,
         points: WEIGHTS.FAILING_AVERAGE,
       });
     } else if (attemptCount > 0 && average < passMark + 15) {
@@ -96,7 +124,7 @@ const computeAtRisk = ({ students = [], passMark = PASS_MARK, minRiskScore = 20 
       reasons.push({
         code: "LOW_PARTICIPATION",
         label: "Missing assigned tests",
-        detail: `Attempted ${attemptCount} of ${assignedTests}`,
+        detail: `Attempted ${officialAttemptCount} of ${assignedTests}`,
         points: WEIGHTS.LOW_PARTICIPATION,
       });
     }

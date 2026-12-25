@@ -62,7 +62,7 @@ const countViolationsBySubmission = async (submissionIds) => {
     const rows = await collection
       .aggregate([
         { $match: { submissionId: { $in: idVariants(part) } } },
-        { $group: { _id: "$submissionId", count: { $sum: 1 } } },
+        { $group: { _id: "$submissionId", count: { $sum: { $max: [1, { $ifNull: ["$count", 1] }] } } } },
       ])
       .toArray();
     rows.forEach((row) => {

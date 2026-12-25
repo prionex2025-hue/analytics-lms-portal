@@ -55,7 +55,9 @@ const changePassword = async (userId, currentPassword, newPassword) => {
     throw new ApiError(400, "Student password is not set", null, "PASSWORD_NOT_SET");
   }
   const matches = await bcrypt.compare(currentPassword, user.passwordHash);
-  if (!matches) throw new ApiError(400, "Current password is incorrect");
+  if (!matches) {
+    throw new ApiError(400, "Current password is incorrect", null, "WRONG_CURRENT_PASSWORD");
+  }
   const passwordHash = await bcrypt.hash(newPassword, 10);
   await db.student.update({ where: { id: userId }, data: { passwordHash } });
   await bumpPrincipalTokenVersion(db, "student", userId);

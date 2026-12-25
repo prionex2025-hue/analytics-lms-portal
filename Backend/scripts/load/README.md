@@ -141,7 +141,7 @@ termination are no longer part of the measurement. Prometheus is bound to
 loopback, so tunnel it:
 
 ```bash
-ssh -N -L 9090:127.0.0.1:9090 deploy@srv1986922
+ssh -N -L 9090:127.0.0.1:9090 deploy@<your-vps-hostname>
 ```
 
 ```bash

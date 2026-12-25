@@ -496,7 +496,8 @@ const requestPasswordReset = async ({ scope, identifier, portal = null, req, db:
 
   const token = crypto.randomBytes(32).toString("base64url");
   const resetRecord = await createResetRecord({ db, scope, principalContext, token, req });
-  const exposeToken = env.passwordReset.returnToken || env.passwordReset.deliveryMode === "response";
+  const exposeToken = ["development", "test"].includes(env.nodeEnv) &&
+    (env.passwordReset.returnToken || env.passwordReset.deliveryMode === "response");
   const deliver = () =>
     dispatchResetNotification({
       scope,
@@ -567,34 +568,38 @@ const resetPasswordWithToken = async ({ scope, token, password, db: providedDb =
     throw new ApiError(400, "Invalid or expired password reset token", null, "INVALID_PASSWORD_RESET_TOKEN");
   }
 
-  // Claim the token atomically before changing anything, so two concurrent
-  // requests carrying the same token cannot both succeed.
-  const claim = await db.passwordResetToken.updateMany({
-    where: { id: record.id, usedAt: null, revokedAt: null },
-    data: { usedAt: new Date() },
-  });
-  if (Number(claim?.count || 0) !== 1) {
-    throw new ApiError(400, "Invalid or expired password reset token", null, "INVALID_PASSWORD_RESET_TOKEN");
-  }
-
   const passwordHash = await bcrypt.hash(String(password || ""), 10);
-  await db[principalContext.modelName].update({
-    where: { id: principalContext.principal.id },
-    data: { passwordHash },
-  });
+  const consume = async (tx) => {
+    // Claim the token atomically before changing anything, so two concurrent
+    // requests carrying the same token cannot both succeed.
+    const claim = await tx.passwordResetToken.updateMany({
+      where: { id: record.id, usedAt: null, revokedAt: null, expiresAt: { gt: new Date() } },
+      data: { usedAt: new Date() },
+    });
+    if (Number(claim?.count || 0) !== 1) {
+      throw new ApiError(400, "Invalid or expired password reset token", null, "INVALID_PASSWORD_RESET_TOKEN");
+    }
 
-  await revokeAllRefreshTokensForOwner({
-    db,
-    modelName: principalContext.refreshModelName,
-    scope: principalContext.refreshScope,
-    ownerField: principalContext.ownerField,
-    ownerId: principalContext.principal.id,
-    reason: "password_reset",
-  });
+    await tx[principalContext.modelName].update({
+      where: { id: principalContext.principal.id },
+      data: { passwordHash },
+    });
 
-  // Invalidate access tokens that were issued before the reset (they would
-  // otherwise stay valid until they expire).
-  await bumpPrincipalTokenVersion(db, principalContext.modelName, principalContext.principal.id);
+    await revokeAllRefreshTokensForOwner({
+      db: tx,
+      modelName: principalContext.refreshModelName,
+      scope: principalContext.refreshScope,
+      ownerField: principalContext.ownerField,
+      ownerId: principalContext.principal.id,
+      reason: "password_reset",
+    });
+
+    // Invalidate access tokens that were issued before the reset (they would
+    // otherwise stay valid until they expire).
+    await bumpPrincipalTokenVersion(tx, principalContext.modelName, principalContext.principal.id);
+  };
+  if (db.$transaction) await db.$transaction(consume);
+  else await consume(db);
 
   return {
     message: RESET_SUCCESS_MESSAGE,

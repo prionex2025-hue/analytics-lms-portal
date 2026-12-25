@@ -7,6 +7,7 @@ const workerEnabled = env.worker.enabled;
 const { emitToCollege } = require("../realtime/socket");
 const { buildDepartmentReportPayload } = require("./admin-department-report.service");
 const { saveReportPayload } = require("./report-payload-store.service");
+const { isTerminalJobFailure, finishFailure, retryOrFail } = require("./report-queue-failure.service");
 
 let Queue = null;
 let Worker = null;
@@ -50,31 +51,34 @@ if (Queue && redisClient && queueConnection) {
 
   // Consumer: only worker-enabled replicas process jobs, so scaling the API
   // horizontally does not multiply concurrent Puppeteer/PDF work.
+  reportQueue.on?.("error", () => logger.error("report.queue_error"));
   if (workerEnabled) {
     reportWorker = new Worker(
       "admin-report-jobs",
       async (job) => {
-        await processReportSynchronously(job.data.reportJobId);
+        await processReportSynchronously(job.data.reportJobId, { throwOnFailure: true });
       },
       {
         connection: queueConnection,
-        concurrency: 8,
+        concurrency: 1,
+        maxStalledCount: 2,
       }
     );
 
-    reportWorker.on("failed", async (job, _error) => {
+    const onFailure = async (job, error) => {
       const reportJobId = job?.data?.reportJobId;
-      if (!reportJobId) return;
-
+      if (!reportJobId || (!isTerminalJobFailure(job) && error?.name !== "UnrecoverableError" &&
+          await job.getState() !== "failed")) return;
       const db = await getDbClient();
-      const reportJob = await db.reportJob.findUnique({ where: { id: reportJobId } });
-      if (!reportJob) return;
-
-      emitToCollege(reportJob.collegeId, "report:status", {
-        reportJobId,
-        status: "FAILED",
-        errorMessage: REPORT_FAILED_MESSAGE,
-      }, { departmentId: reportJob.filters?.departmentId || null });
+      const failed = await finishFailure(db.reportJob, reportJobId);
+      if (!failed) return;
+      emitToCollege(failed.collegeId, "report:status", {
+        reportJobId, status: "FAILED", errorMessage: failed.errorMessage,
+      }, { departmentId: failed.filters?.departmentId || null });
+    };
+    reportWorker.on("error", () => logger.error("report.worker_error"));
+    reportWorker.on("failed", (job, error) => {
+      onFailure(job, error).catch(() => logger.error("report.failure_persistence_failed"));
     });
   }
 }
@@ -83,12 +87,13 @@ const REPORT_FAILED_MESSAGE = "Report generation failed. Please retry.";
 
 const buildReportPayload = async (db, job) => buildDepartmentReportPayload({ db, job });
 
-const processReportSynchronously = async (reportJobId) => {
+const processReportSynchronously = async (reportJobId, options = {}) => {
   const db = await getDbClient();
   const queued = await db.reportJob.update({
-    where: { id: reportJobId },
-    data: { status: "PROCESSING" },
+    where: { id: reportJobId, status: "QUEUED" },
+    data: { status: "PROCESSING", errorMessage: null },
   });
+  if (!queued) return;
 
   emitToCollege(queued.collegeId, "report:status", {
     reportJobId,
@@ -127,7 +132,14 @@ const processReportSynchronously = async (reportJobId) => {
   } catch (error) {
     // The job record is returned to admins (GET /reports), so it gets the
     // generic message too; the internal error text goes to the server log only.
-    logger.error("report.admin_report_failed", { reportJobId, reason: error?.message });
+    logger.error("report.admin_report_failed", { reportJobId, reason: error?.name });
+
+    // Rethrow for BullMQ so attempts/backoff actually run. The worker's
+    // terminal `failed` handler persists FAILED state.
+    if (options.throwOnFailure) {
+      return retryOrFail(db.reportJob, reportJobId, error);
+    }
+
     const failed = await db.reportJob.update({
       where: { id: reportJobId },
       data: {
@@ -146,6 +158,7 @@ const processReportSynchronously = async (reportJobId) => {
 
 const enqueueReportJob = async (reportJobId) => {
   if (!reportQueue) {
+    if (env.nodeEnv === "production" && env.redis?.queueEnabled) return;
     await processReportSynchronously(reportJobId);
     return;
   }
@@ -156,11 +169,10 @@ const enqueueReportJob = async (reportJobId) => {
     logger.warn("report_queue.enqueue_failed", {
       reportJobId,
       reason: error?.code === "ENQUEUE_TIMEOUT" ? "timeout" : "error",
-      // Degrade to in-process rendering rather than leaving the job QUEUED
-      // forever and the HTTP request hanging.
-      fallback: "synchronous",
+      fallback: env.nodeEnv === "production" ? "recovery" : "synchronous",
     });
-    await processReportSynchronously(reportJobId);
+    // Mongo retains the queued job until consumer recovery after a Redis outage.
+    if (env.nodeEnv !== "production") await processReportSynchronously(reportJobId);
   }
 };
 

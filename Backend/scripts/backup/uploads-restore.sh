@@ -25,6 +25,14 @@ if [ ! -f "$RESTORE_UPLOADS_ARCHIVE" ]; then
   exit 1
 fi
 
+. "$SCRIPT_DIR/archive.sh"
+umask 077
+DECRYPT_DIR=$(mktemp -d)
+trap 'rm -rf "$DECRYPT_DIR"' EXIT INT TERM
+decrypt_archive "$RESTORE_UPLOADS_ARCHIVE" "$DECRYPT_DIR/restore.gz"
+RESTORE_UPLOADS_ARCHIVE="$DECRYPT_DIR/restore.gz"
+gzip -t "$RESTORE_UPLOADS_ARCHIVE"
+
 RESTORE_MODE=${RESTORE_MODE:-replace}
 COMPOSE_FILE=${COMPOSE_FILE:-"$PROJECT_ROOT/docker-compose.production.yml"}
 

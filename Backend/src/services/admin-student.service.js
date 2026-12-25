@@ -198,7 +198,7 @@ const processBulkImportJob = async ({ jobId, collegeId, adminId, adminDepartment
       });
 
       result.created += 1;
-      result.credentials.push({ row: row.__row, identifier: email, studentId, password: generatedPassword });
+      result.credentials.push({ row: row.__row, identifier: email, studentId });
     }
 
     await db.reportJob.update({ where: { id: jobId }, data: { status: "COMPLETED", filters: { type: "STUDENT_IMPORT", result, completedAt: new Date().toISOString() } } });
@@ -384,7 +384,7 @@ const createStudent = async (collegeId, adminId, payload) => {
       ...student,
       batch: Array.isArray(student.batches) ? student.batches[0] : null,
     }),
-    credentials: { identifier: student.email, studentId: student.studentId, password: plainPassword },
+    credentials: { identifier: student.email, studentId: student.studentId },
   };
 };
 
@@ -412,7 +412,7 @@ const resetStudentPassword = async (collegeId, adminId, studentId, { departmentI
 
   return {
     student: toPublicStudent(updated),
-    credentials: { identifier: student.email, studentId: getStudentNumber(student), password: plainPassword },
+    credentials: { identifier: student.email, studentId: getStudentNumber(student) },
   };
 };
 

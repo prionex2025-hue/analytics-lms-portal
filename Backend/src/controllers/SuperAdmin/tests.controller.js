@@ -1,4 +1,5 @@
 const models = require("../../models");
+const crypto = require("crypto");
 const env = require("../../config/env");
 const { createAuditLog } = require("../../services/audit.service");
 const { completeSubmission } = require("../../services/test.service");
@@ -17,6 +18,7 @@ const {
   validateModuleAssessment,
 } = require("../../services/test-config.service");
 const { cloneTestToCollege: cloneServiceToCollege } = require("../../services/clone.service");
+const { resolveTestAudience } = require("../../services/test-audience.service");
 const { getPagination } = require("../../utils/pagination");
 const {
   detectDuplicatesInTest,
@@ -100,14 +102,12 @@ function normalizeCorrectAnswer(answer, type) {
   return normalized;
 }
 
+// Fingerprint hash. Must stay byte-identical across every copy of this helper
+// (question.schema.js, clone.service.js, Admin/SuperAdmin tests controllers,
+// duplicate-detection.service.js): the writers and the duplicate matcher have
+// to agree on the stored `question.fingerprint` format.
 function hashString(str) {
-  let hash = 0;
-  for (let i = 0; i < str.length; i++) {
-    const char = str.charCodeAt(i);
-    hash = ((hash << 5) - hash) + char;
-    hash = hash & hash;
-  }
-  return Math.abs(hash).toString(36);
+  return crypto.createHash("sha256").update(String(str), "utf8").digest("hex");
 }
 
 function generateQuestionFingerprint(doc) {
@@ -1668,6 +1668,9 @@ const deactivateTest = asyncHandler(async (req, res) => {
     const submissionIds = submissions.map((item) => item.id);
 
     await tx.testSession.deleteMany({ where: { testId } });
+    // Agreements are recorded before any submission, so they exist even for the
+    // zero-submission DRAFT deletes this handler allows — cascade them too.
+    await tx.testInstructionAgreement.deleteMany({ where: { testId } });
     if (submissionIds.length > 0) {
       await tx.answer.deleteMany({ where: { submissionId: { in: submissionIds } } });
       await tx.violation.deleteMany({ where: { submissionId: { in: submissionIds } } });
@@ -1726,7 +1729,35 @@ const getGlobalTestShareLink = asyncHandler(async (req, res) => {
   });
 });
 
+/**
+ * Authoritative publish/creation audience preview for the super-admin portal.
+ * Only active students in the selected colleges are eligible; overlapping
+ * department/batch selections are deduplicated by student id.
+ */
+const previewGlobalTestAudience = asyncHandler(async (req, res) => {
+  const m = await models.init();
+  const db = m.dbClient;
+  const audience = await resolveTestAudience({ db, criteria: req.body || {} });
+  if (audience.criteria.collegeIds.length === 0) {
+    throw new ApiError(422, "Select at least one college for audience preview", null, "COLLEGE_REQUIRED");
+  }
+
+  res.status(200).json({
+    eligibleStudentsCount: audience.eligibleStudentsCount,
+    audienceSummary: audience.audienceSummary,
+    criteria: {
+      assignmentMethod: audience.criteria.assignmentMethod,
+      departmentIds: audience.criteria.departmentIds,
+      batchIds: audience.criteria.batchIds,
+      years: audience.criteria.years,
+      collegeIds: audience.criteria.collegeIds,
+    },
+    resolution: "dynamic_on_active_students",
+  });
+});
+
 module.exports = {
+  previewGlobalTestAudience,
   getTestsGlobal,
   getGlobalTestById,
   createGlobalTest,

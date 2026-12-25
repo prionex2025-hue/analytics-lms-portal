@@ -123,32 +123,42 @@ async function saveAnswer(payload, submissionId, collegeId) {
     "Answer save"
   );
 
-  // Check if answer already exists (update vs create)
-  const existing = await db.answer.findFirst({
-    where: {
-      submissionId,
-      questionId: resolvedQuestionId,
-    },
-  });
+  return db.$transaction(async (tx) => {
+    const stillOpen = await tx.submission.updateMany({
+      where: { id: submissionId, status: "IN_PROGRESS" },
+      data: { lastAutoSavedAt: new Date() },
+    });
+    if (!stillOpen || (stillOpen.count || 0) === 0) {
+      throw new ApiError(422, "Cannot save answers to a completed submission", {}, "SUBMISSION_NOT_IN_PROGRESS");
+    }
 
-  if (existing) {
-    // Update existing
-    return db.answer.update({
-      where: { id: existing.id },
-      data: {
-        ...validated,
-        attemptCount: (existing.attemptCount || 0) + 1,
+    // Check if answer already exists (update vs create)
+    const existing = await tx.answer.findFirst({
+      where: {
+        submissionId,
+        questionId: resolvedQuestionId,
       },
     });
-  } else {
-    // Create new
-    return db.answer.create({
-      data: {
-        ...validated,
-        id: `${submissionId}-${resolvedQuestionId}`,
-      },
-    });
-  }
+
+    if (existing) {
+      // Update existing
+      return tx.answer.update({
+        where: { id: existing.id },
+        data: {
+          ...validated,
+          attemptCount: (existing.attemptCount || 0) + 1,
+        },
+      });
+    } else {
+      // Create new
+      return tx.answer.create({
+        data: {
+          ...validated,
+          id: `${submissionId}-${resolvedQuestionId}`,
+        },
+      });
+    }
+  });
 }
 
 /**
@@ -217,8 +227,15 @@ async function bulkSaveAnswers(answers, submissionId, collegeId) {
     "Bulk answer save"
   );
 
-  // Bulk upsert in transaction
   return db.$transaction(async (tx) => {
+    const stillOpen = await tx.submission.updateMany({
+      where: { id: submissionId, status: "IN_PROGRESS", ...(submission.currentModuleKey ? { currentModuleKey: submission.currentModuleKey } : {}) },
+      data: { lastAutoSavedAt: new Date() },
+    });
+    if (!stillOpen || (stillOpen.count || 0) === 0) {
+      throw new ApiError(422, "Cannot save answers to a completed submission", {}, "SUBMISSION_NOT_IN_PROGRESS");
+    }
+
     let created = 0;
     let updated = 0;
 
@@ -283,9 +300,12 @@ async function markAnswerForReview(answerId, submissionId, collegeId, markedForR
     "Mark answer for review"
   );
 
-  return db.answer.update({
-    where: { id: answerId },
-    data: { markedForReview: validated.markedForReview },
+  return db.$transaction(async (tx) => {
+    const open = await tx.submission.updateMany({
+      where: { id: submissionId, status: "IN_PROGRESS" }, data: { lastAutoSavedAt: new Date() },
+    });
+    if (!open.count) throw new ApiError(409, "Submission already completed");
+    return tx.answer.update({ where: { id: answerId }, data: { markedForReview: validated.markedForReview } });
   });
 }
 
@@ -313,77 +333,11 @@ async function getSubmissionAnswers(submissionId, collegeId) {
   });
 }
 
-/**
- * Calculate accuracy for a submission
- *
- * Compares student answers against correct answers
- */
-async function calculateAccuracy(submissionId, collegeId) {
-  const m = await models.init();
-  const db = m.dbClient;
-
-  const submission = await db.submission.findUnique({ where: { id: submissionId } });
-
-  if (!submission || submission.collegeId !== collegeId) {
-    throw new ApiError(403, "Submission not found");
-  }
-
-  const answers = await db.answer.findMany({
-    where: { submissionId },
-    include: { question: true },
-  });
-
-  if (answers.length === 0) {
-    return 0;
-  }
-
-  let correctCount = 0;
-
-  for (const answer of answers) {
-    const q = answer.question;
-
-    // Check correctness based on question type
-    let isCorrect = false;
-
-    if (q.type === "MCQ" || q.type === "SINGLE_SELECT") {
-      isCorrect = answer.selectedOption === q.correctOption;
-    } else if (q.type === "TRUE_FALSE" || q.type === "BOOLEAN") {
-      const resolvedBoolean = typeof answer.answerBoolean === "boolean"
-        ? answer.answerBoolean
-        : answer.selectedBoolean;
-      isCorrect = resolvedBoolean === q.correctBoolean;
-    } else if (q.type === "FILL_BLANK" || q.type === "PARAGRAPH") {
-      // Text matching (exact or case-insensitive)
-      const student = (answer.answerText ?? answer.selectedText ?? "").trim().toLowerCase();
-      const correct = (q.correctText || "").trim().toLowerCase();
-      isCorrect = student === correct;
-    }
-
-    if (isCorrect) {
-      correctCount += 1;
-    }
-  }
-
-  const accuracy = (correctCount / answers.length) * 100;
-
-  // Update submission
-  await db.submission.update({
-    where: { id: submissionId },
-    data: {
-      accuracy,
-      score: correctCount, // Could be weighted by marks
-    },
-  });
-
-  return accuracy;
-}
-
 module.exports = {
   saveAnswer,
   bulkSaveAnswers,
   markAnswerForReview,
   getSubmissionAnswers,
-  calculateAccuracy,
   // Exported for regression coverage of the client-supplied timing clamp.
   clampTimeSpentSeconds,
 };

@@ -9,8 +9,10 @@ const buildViolationLog = ({ type, metadata, timestamp }) => ({
   metadata: metadata || null,
 });
 
-const countActionableViolations = (db, submissionId) =>
-  db.violation.count({ where: { submissionId } });
+const countActionableViolations = async (db, submissionId) => {
+  const rows = await db.violation.findMany({ where: { submissionId }, select: { count: true } });
+  return rows.reduce((sum, row) => sum + Math.max(1, Number(row.count) || 1), 0);
+};
 
 const recordExamViolation = async ({
   db,
@@ -30,7 +32,12 @@ const recordExamViolation = async ({
 
   const since = new Date(now.getTime() - Math.max(0, dedupeWindowMs));
   const logEntry = buildViolationLog({ type: violationType, metadata, timestamp: now });
-  const recent = await db.violation.findFirst({
+  const eventId = typeof metadata?.eventId === "string" ? metadata.eventId.slice(0, 128) : null;
+  if (eventId) {
+    const prior = await db.violation.findFirst({ where: { submissionId, type: violationType, eventId } });
+    if (prior) return { duplicate: true, violation: prior, violationCount: await countActionableViolations(db, submissionId) };
+  }
+  const recent = !eventId && await db.violation.findFirst({
     where: {
       submissionId,
       type: violationType,
@@ -69,6 +76,7 @@ const recordExamViolation = async ({
       departmentId: user?.departmentId || submission.departmentId || null,
       type: violationType,
       violationType,
+      ...(eventId ? { eventId } : {}),
       count: 1,
       logs: [logEntry],
       metadata: metadata || null,
@@ -85,5 +93,6 @@ const recordExamViolation = async ({
 
 module.exports = {
   VIOLATION_DEDUPE_WINDOW_MS,
+  countActionableViolations,
   recordExamViolation,
 };

@@ -6,6 +6,7 @@ const { validateSubmissionStatusTransition } = require("./cross-field-validators
 const { logValidationSuccess, logValidationFailure } = require("./validation-monitoring.service");
 const { isStudentAssignedToTest } = require("./student-test-assignment.service");
 const { recordExamViolation } = require("./exam-violation.service");
+const { buildAcademicSnapshot } = require("./enrollment.service");
 
 /**
  * Create a new submission with validation
@@ -36,6 +37,13 @@ async function createSubmission(payload, studentId, collegeId) {
       throw new ApiError(403, "Test not found");
     }
 
+    // Resolve the authoritative current enrollment (with legacy fallback) so
+    // targeting checks and historical snapshots use the same academic placement.
+    const enrollment = student.primaryEnrollmentId
+      ? await db.enrollment.findUnique({ where: { id: student.primaryEnrollmentId } })
+      : await db.enrollment.findFirst({ where: { collegeId, studentId, isCurrent: true } });
+    const placedStudent = { ...student, primaryEnrollment: enrollment || null };
+
     // Check if student has access to this test
     const batchAssignment = await db.testBatch.findFirst({
       where: {
@@ -46,11 +54,13 @@ async function createSubmission(payload, studentId, collegeId) {
 
     if (!isStudentAssignedToTest({
       test,
-      student,
+      student: placedStudent,
       hasBatchAssignment: Boolean(batchAssignment),
     })) {
       throw new ApiError(403, "Student does not have access to this test", {}, "TEST_NOT_ASSIGNED");
     }
+
+    const snapshot = enrollment ? buildAcademicSnapshot(enrollment) : null;
 
     // Validate submission payload
     const validated = await validateDocument(
@@ -63,6 +73,15 @@ async function createSubmission(payload, studentId, collegeId) {
         status: "IN_PROGRESS",
         startedAt: new Date(),
         violationLimit: test.violationLimit || 20,
+        ...(enrollment ? {
+          departmentId: enrollment.departmentId,
+          batchId: enrollment.batchId,
+          programmeId: enrollment.programmeId,
+          curriculumVersionId: enrollment.curriculumVersionId,
+          sectionId: enrollment.sectionId,
+          enrollmentId: enrollment.id,
+          academicSnapshot: snapshot,
+        } : {}),
       },
       "Submission creation"
     );
