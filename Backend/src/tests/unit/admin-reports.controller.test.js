@@ -88,6 +88,7 @@ describe("admin reports controller", () => {
       id: "test-1",
       title: "Assigned Batch Test",
       totalMarks: 10,
+      collegeId: "college-1",
       years: [2],
       assignmentMethod: "batch_wise",
       departmentId: "dept-1",
@@ -100,6 +101,7 @@ describe("admin reports controller", () => {
         id: "student-1",
         fullName: "Attended Student",
         studentId: "S1",
+        collegeId: "college-1",
         year: 2,
         departmentId: "dept-1",
         batchId: "batch-1",
@@ -111,6 +113,7 @@ describe("admin reports controller", () => {
         id: "student-2",
         fullName: "Assigned Absent Student",
         studentId: "S2",
+        collegeId: "college-1",
         year: 2,
         departmentId: "dept-1",
         batchId: "batch-1",
@@ -122,6 +125,7 @@ describe("admin reports controller", () => {
         id: "student-3",
         fullName: "Other Batch Student",
         studentId: "S3",
+        collegeId: "college-1",
         year: 2,
         departmentId: "dept-1",
         batchId: "batch-2",
@@ -133,6 +137,7 @@ describe("admin reports controller", () => {
         id: "student-4",
         fullName: "Wrong Year Assigned Batch Student",
         studentId: "S4",
+        collegeId: "college-1",
         year: 3,
         departmentId: "dept-1",
         batchId: "batch-1",
@@ -222,7 +227,14 @@ describe("admin reports controller", () => {
 
 describe("Admin report comparatives: no-attempt vs measured zero", () => {
   const buildRequest = () => {
-    const selectedTest = { id: "test-1", title: "T", totalMarks: 10, subject: "Aptitude" };
+    const selectedTest = {
+      id: "test-1",
+      title: "T",
+      totalMarks: 10,
+      subject: "Aptitude",
+      collegeId: "college-1",
+      assignmentMethod: "everyone",
+    };
     // Two students registered in dept-1/batch-1: one attempted and scored a real
     // 0, the other never attempted. Both share a department, which is exactly
     // where "no attempt" and "scored zero" must not be conflated.
@@ -231,6 +243,7 @@ describe("Admin report comparatives: no-attempt vs measured zero", () => {
         id: "student-1",
         fullName: "Scored Zero",
         studentId: "S1",
+        collegeId: "college-1",
         year: 2,
         departmentId: "dept-1",
         batchId: "batch-1",
@@ -242,6 +255,7 @@ describe("Admin report comparatives: no-attempt vs measured zero", () => {
         id: "student-2",
         fullName: "Never Attempted",
         studentId: "S2",
+        collegeId: "college-1",
         year: 2,
         departmentId: "dept-2",
         batchId: "batch-2",
